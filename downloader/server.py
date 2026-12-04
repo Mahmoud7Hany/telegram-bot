@@ -63,7 +63,7 @@ def friendly_error(msg):
 def run_ytdlp(url, outtmpl, fmt, cookies, extra=None):
     import yt_dlp  # imported late so a pip upgrade is picked up on restart
     opts = {
-        "format": fmt, "outtmpl": outtmpl, "quiet": True, "no_warnings": True, "noplaylist": True,
+        "format": fmt, "outtmpl": outtmpl, "quiet": True, "noprogress": True, "no_warnings": True, "noplaylist": True,
         "merge_output_format": "mp4", "max_filesize": LIMIT, "retries": 3, "socket_timeout": 30,
     }
     if cookies:
