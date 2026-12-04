@@ -456,14 +456,13 @@ def handle(u):
     chat, uid = msg["chat"]["id"], msg["from"]["id"]
     text = (msg.get("text") or "").strip()
     owner = kv_get("owner_id")
-    if not owner and text.startswith("/start"):
-        kv_set("owner_id", uid)
-        owner = str(uid)
-        send(chat, "تم ربط البوت بحسابك ✅")
-    if str(uid) != (owner or ""):
+    if not owner or str(uid) != owner:
         return send(chat, "ده بوت خاص.")
     if not text:
         return send(chat, "ابعت لينك أو نص.", reply_markup=MENU)
+    if text.startswith("/start") and not kv_get("welcomed"):
+        kv_set("welcomed", "1")
+        send(chat, "تم التأكد إنك صاحب البوت ✅")
     if text.startswith("/start") or text.startswith("/help") or "مساعدة" in text:
         return send(chat, HELP, reply_markup=MENU)
     if text.startswith("/reminders") or "تذكيراتي" in text:
@@ -497,6 +496,15 @@ def main():
         log("token.txt missing")
         return 2
     TOKEN = open(tp, encoding="utf-8").read().strip()
+    # The owner is fixed during setup (data/owner_id.txt). Nobody can claim the bot by sending /start.
+    op = os.path.join(DATA, "owner_id.txt")
+    if os.path.exists(op):
+        oid = open(op, encoding="utf-8").read().strip()
+        if oid.isdigit():
+            kv_set("owner_id", oid)
+    if not kv_get("owner_id"):
+        log("owner_id.txt missing: refusing to start")
+        return 5
     me = api("getMe", timeout=30)
     if not me.get("ok"):
         log("getMe failed", me)
