@@ -119,9 +119,9 @@ function Fail($what) {
     exit
 }
 
-function Ask-Token {
+function Ask-Text($title, $prompt) {
     $f = New-Object System.Windows.Forms.Form
-    $f.Text = 'التوكن'
+    $f.Text = $title
     $f.Size = New-Object System.Drawing.Size(520, 260)
     $f.StartPosition = 'CenterParent'
     $f.RightToLeft = [System.Windows.Forms.RightToLeft]::Yes
@@ -133,7 +133,7 @@ function Ask-Token {
     $l = New-Object System.Windows.Forms.Label
     $l.Location = New-Object System.Drawing.Point(15, 12)
     $l.Size = New-Object System.Drawing.Size(480, 100)
-    $l.Text = "الصق توكن البوت هنا (مرة واحدة بس).`r`nافتح @BotFather في تلجرام، انسخ التوكن اللي بعتهولك (شكله أرقام وبعدها : وبعدها حروف)، وبعدين اضغط Ctrl+V في الخانة اللي تحت."
+    $l.Text = $prompt
     $f.Controls.Add($l)
     $t = New-Object System.Windows.Forms.TextBox
     $t.Location = New-Object System.Drawing.Point(15, 120)
@@ -155,7 +155,7 @@ function Ask-Token {
 function Ensure-Token {
     $tp = Join-Path $Data 'token.txt'
     while (-not (Test-Path $tp)) {
-        $t = Ask-Token
+        $t = Ask-Text 'التوكن' ('الصق توكن البوت هنا (مرة واحدة بس).' + "`r`n" + 'افتح @BotFather في تلجرام، انسخ التوكن اللي بعتهولك (شكله أرقام وبعدها : وبعدها حروف)، وبعدين اضغط Ctrl+V في الخانة اللي تحت.')
         if (-not $t) { Msg 'من غير التوكن البوت مش هيشتغل. افتح البرنامج تاني وقت ما تكون جاهز.'; $script:closing = $true; $form.Close(); exit }
         Set-Status 'بتأكد من التوكن...' '' -1
         try {
@@ -167,6 +167,20 @@ function Ensure-Token {
         } catch {
             Log ('token check failed: ' + $_.Exception.Message)
             Msg 'التوكن ده مش مقبول (غلط أو ناقص) أو مفيش نت. انسخه تاني من BotFather بالكامل وجرّب.' 'Warning'
+        }
+    }
+}
+
+function Ensure-Owner {
+    $op = Join-Path $Data 'owner_id.txt'
+    while (-not (Test-Path $op)) {
+        $t = Ask-Text 'رقم حسابك' ('اكتب رقم حسابك على تلجرام (أرقام بس). ده اللي بيخلي البوت ليك إنت بس.' + "`r`n" + 'افتح تلجرام وادخل على @userinfobot واضغط Start، هيرد عليك برقم اسمه Id. اكتبه هنا.')
+        if (-not $t) { Msg 'من غير رقم الحساب البوت مش هيشتغل. افتح البرنامج تاني وقت ما تكون جاهز.'; $script:closing = $true; $form.Close(); exit }
+        if ($t -match '^\d{5,15}$') {
+            [System.IO.File]::WriteAllText($op, $t, (New-Object System.Text.UTF8Encoding($false)))
+            Log 'owner id saved'
+        } else {
+            Msg 'الرقم ده مش مظبوط. لازم أرقام بس (من 5 لـ 15 رقم) زي اللي @userinfobot بعتهولك.' 'Warning'
         }
     }
 }
@@ -213,6 +227,7 @@ try {
     }
 
     Ensure-Token
+    Ensure-Owner
 
     $bar.Style = 'Marquee'
     Start-Bot
@@ -226,7 +241,10 @@ try {
             $code = $script:proc.ExitCode
             Log ('bot exited code ' + $code)
             if ($code -eq 3) { Msg 'فيه نسخة تانية من البوت شغالة بالفعل.' 'Warning'; break }
-            if ($code -eq 4) {
+            if ($code -eq 5) {
+                Remove-Item (Join-Path $Data 'owner_id.txt') -Force -ErrorAction SilentlyContinue
+                Ensure-Owner
+            } elseif ($code -eq 4) {
                 Remove-Item (Join-Path $Data 'token.txt') -Force -ErrorAction SilentlyContinue
                 $form.WindowState = 'Normal'
                 Msg 'تلجرام رفض التوكن. هنطلب منك تلصقه تاني.' 'Warning'
