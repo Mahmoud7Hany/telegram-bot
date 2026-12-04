@@ -1,0 +1,14 @@
+name = "hoda-tg-bot"
+main = "src/index.js"
+compatibility_date = "2024-11-01"
+
+[triggers]
+crons = ["* * * * *"]
+
+[vars]
+DL_URL = "https://REPLACE-ME.onrender.com"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "hoda-tg-bot"
+database_id = "REPLACE-ME"
