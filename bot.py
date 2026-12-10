@@ -231,6 +231,9 @@ with _db:
       created REAL NOT NULL);
     CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL,
       kind TEXT NOT NULL, text TEXT NOT NULL, ts REAL NOT NULL);
+    CREATE TABLE IF NOT EXISTS users (chat_id INTEGER PRIMARY KEY, username TEXT, name TEXT,
+      added_by INTEGER, added_at REAL, active INTEGER NOT NULL DEFAULT 1);
+    CREATE TABLE IF NOT EXISTS settings (chat_id INTEGER PRIMARY KEY, daily_time INTEGER);
     """)
 
 
@@ -256,6 +259,132 @@ def kv_set(k, v):
 
 def event(chat, kind, text):
     db("INSERT INTO events(chat_id,kind,text,ts) VALUES(?,?,?,?)", (chat, kind, text, time.time()))
+
+
+# ---------------- feature registry ----------------
+# A new feature is one line here; it shows up in /admin on its own and starts ON.
+FEATURES = [
+    ("reminders", "التذكيرات", True),
+    ("watch", "متابعة الصفحات", True),
+    ("summary", "الملخص اليومي", True),
+    ("adduser", "إضافة أشخاص", True),
+]
+FEATURE_OFF = "الخاصية دي مقفولة مؤقتًا من صاحب البوت."
+ADMIN_ONLY = "اللوحة دي لصاحب البوت بس."
+
+
+def feature_default(fid):
+    for f in FEATURES:
+        if f[0] == fid:
+            return f[2]
+    return True
+
+
+def feature_on(fid):
+    return kv_get("feat:" + fid, "1" if feature_default(fid) else "0") == "1"
+
+
+def feature_set(fid, on):
+    kv_set("feat:" + fid, "1" if on else "0")
+
+
+def feature_gate(chat, fid):
+    if feature_on(fid):
+        return True
+    send(chat, FEATURE_OFF)
+    return False
+
+
+# ---------------- users / authorization ----------------
+def is_owner(uid):
+    o = kv_get("owner_id")
+    return bool(o) and str(uid) == str(o)
+
+
+def is_allowed(uid):
+    if is_owner(uid):
+        return True
+    r = db("SELECT active FROM users WHERE chat_id=? AND active=1", (int(uid),), one=True)
+    return bool(r)
+
+
+def add_user(uid, username, name, by):
+    db("INSERT INTO users(chat_id,username,name,added_by,added_at,active) VALUES(?,?,?,?,?,1) "
+       "ON CONFLICT(chat_id) DO UPDATE SET active=1, username=excluded.username, name=excluded.name",
+       (int(uid), username or "", name or "", int(by), time.time()))
+
+
+def remove_user(uid):
+    db("UPDATE users SET active=0 WHERE chat_id=?", (int(uid),))
+
+
+def allowed_chats():
+    out = []
+    o = kv_get("owner_chat") or kv_get("owner_id")
+    if o:
+        out.append(int(o))
+    for (cid,) in db("SELECT chat_id FROM users WHERE active=1", many=True):
+        if int(cid) not in out:
+            out.append(int(cid))
+    return out
+
+
+# owner @username / display name, resolved live with a short in-memory cache only
+OWNER_CACHE_TTL = 600
+_owner_info = {"at": 0.0, "username": None, "name": ""}
+
+
+def owner_info():
+    now = time.time()
+    if _owner_info["username"] is not None and (now - _owner_info["at"]) < OWNER_CACHE_TTL:
+        return _owner_info
+    oid = kv_get("owner_id")
+    if not oid:
+        return _owner_info
+    r = api("getChat", {"chat_id": oid}, timeout=20)
+    if r.get("ok"):
+        res = r["result"]
+        _owner_info["username"] = (res.get("username") or "").strip()
+        _owner_info["name"] = res.get("first_name") or ""
+        _owner_info["at"] = now
+        if not _owner_info["username"]:
+            log("owner has no @username: refusal goes out without a contact line")
+    else:
+        log("getChat(owner) failed", r.get("description"))
+        if _owner_info["username"] is None:
+            _owner_info["username"] = ""
+            _owner_info["at"] = now
+    return _owner_info
+
+
+def owner_display():
+    return owner_info()["name"] or "صاحب البوت"
+
+
+def refusal_text():
+    u = owner_info()["username"]
+    head = "أنا بوت شغال بأذن من صاحب البوت، ومش برد على حد غير اللي هو يسمح له."
+    if u:
+        return head + "\nلو محتاج حاجة، كلّم صاحب البوت: @" + u
+    return head + "\nلو محتاج حاجة، كلّم صاحب البوت."
+
+
+def welcome_text():
+    return ("أهلاً 👋\n%s ضافك لمساعدي.\nأنا بفكرك بميعادك، بتابع صفحة أو سعر وبلّغك لو اتغير، "
+            "وببعتلك ملخص يومي.\nابعت /start تبدأ." % owner_display())
+
+
+# ---------------- per-user settings ----------------
+def get_daily_time(chat):
+    r = db("SELECT daily_time FROM settings WHERE chat_id=?", (chat,), one=True)
+    if r and r[0]:
+        return int(r[0])
+    return int(kv_get("daily_time", "1260"))
+
+
+def set_daily_time(chat, minutes):
+    db("INSERT INTO settings(chat_id,daily_time) VALUES(?,?) ON CONFLICT(chat_id) DO UPDATE SET daily_time=excluded.daily_time",
+       (chat, int(minutes)))
 
 
 # ---------------- telegram ----------------
@@ -466,14 +595,16 @@ def summary_loop():
     while True:
         try:
             now = time.time()
-            chat = kv_get("owner_chat") or kv_get("owner_id")
-            target = int(kv_get("daily_time", "1260"))
             y, mo, d, h, mi = cairo_parts(now)
             today = "%04d-%02d-%02d" % (y, mo, d)
-            if chat and (h * 60 + mi) >= target and kv_get("daily_last") != today:
-                r = send(chat, build_summary(int(chat)))
-                if r.get("ok") or r.get("error_code") in (400, 403):
-                    kv_set("daily_last", today)
+            for chat in allowed_chats():
+                if not feature_on("summary"):
+                    continue
+                target = get_daily_time(chat)
+                if (h * 60 + mi) >= target and kv_get("daily_last:%s" % chat) != today:
+                    r = send(chat, build_summary(int(chat)))
+                    if r.get("ok") or r.get("error_code") in (400, 403):
+                        kv_set("daily_last:%s" % chat, today)
         except Exception as e:
             log("summary loop error", repr(e))
         time.sleep(20)
@@ -498,11 +629,63 @@ HELP_TEXT = ("قول: «فكرني بكرة ٥ العصر أروح الجيم».
 
 
 def show_menu(chat):
-    return send(chat, MENU_TEXT, reply_markup=MENU_KB)
+    kb = [row[:] for row in MENU_KB["inline_keyboard"]]
+    if is_owner(chat):
+        kb.append([{"text": "🛠 لوحة التحكم", "callback_data": "admin"}])
+    return send(chat, MENU_TEXT, reply_markup={"inline_keyboard": kb})
+
+
+def admin_panel(chat, message_id=None):
+    rows = [[{"text": "%s %s" % ("🟢" if feature_on(fid) else "🔴", label), "callback_data": "ft:" + fid}]
+            for fid, label, _d in FEATURES]
+    rows.append([{"text": "⬅️ رجوع", "callback_data": "menu"}])
+    txt = "🛠 لوحة التحكم\nدوس على أي خاصية تشغيل أو إيقاف. التغيير بيسري على الكل فورًا."
+    if message_id:
+        return edit(chat, message_id, txt, reply_markup={"inline_keyboard": rows})
+    return send(chat, txt, reply_markup={"inline_keyboard": rows})
+
+
+def list_users(chat):
+    rows = db("SELECT chat_id, username, name FROM users WHERE active=1 ORDER BY added_at", many=True)
+    kb = [[{"text": ("🗑 %s%s" % (r[2] or r[0], (" @" + r[1]) if r[1] else ""))[:60], "callback_data": "udel:%d" % int(r[0])}]
+          for r in rows]
+    kb.append([{"text": "➕ إضافة شخص", "callback_data": "adduser"}])
+    kb.append([{"text": "⬅️ رجوع", "callback_data": "menu"}])
+    head = "الناس اللي مسموح لهم:" if rows else "مفيش حد مضاف غيرك."
+    return send(chat, head, reply_markup={"inline_keyboard": kb})
+
+
+def do_add_user(chat, text):
+    t = (text or "").strip()
+    uid, uname = None, ""
+    if t.startswith("@"):
+        r = api("getChat", {"chat_id": t}, timeout=20)
+        if not r.get("ok"):
+            return send(chat, "مش قادر أوصل لـ%s من هنا.\nخلّيه يفتح البوت ويبعت /start الأول، وبعد كده ابعتلي رقمه (ID) أو ضيفه تاني." % t)
+        uid = int(r["result"]["id"])
+        uname = r["result"].get("username") or ""
+    elif t.lstrip("-").isdigit():
+        uid = int(t)
+    else:
+        return send(chat, "ابعت رقمه (ID) أو يوزرنيمه بـ@.")
+    if is_owner(uid):
+        return send(chat, "ده انت المالك أصلاً 🙂")
+    name = ""
+    r = api("getChat", {"chat_id": uid}, timeout=20)
+    if r.get("ok"):
+        res = r["result"]
+        name = " ".join([x for x in [res.get("first_name"), res.get("last_name")] if x])
+        uname = res.get("username") or uname
+    add_user(uid, uname, name, chat)
+    w = send(uid, welcome_text())
+    who = "%s%s" % (name or uid, (" (@" + uname + ")") if uname else "")
+    if w.get("ok"):
+        return send(chat, "اتضاف ✅ %s\nوبعتله رسالة ترحيب." % who)
+    return send(chat, "اتضاف ✅ %s\nبس مقدرتش أبعتله رسالة — غالبًا لازم يفتح البوت ويبعت /start الأول." % who)
 
 
 def show_settings(chat):
-    t = int(kv_get("daily_time", "1260"))
+    t = get_daily_time(chat)
     h, m = t // 60, t % 60
     h12 = 12 if h % 12 == 0 else h % 12
     return send(chat, "⚙️ الإعدادات\nالملخص اليومي: %d:%02d %s" % (h12, m, "ص" if h < 12 else "م"), reply_markup=SET_KB)
@@ -592,10 +775,42 @@ def handle_cb(cq):
     chat = cq["message"]["chat"]["id"]
     data = cq.get("data", "")
     api("answerCallbackQuery", {"callback_query_id": cq["id"]}, timeout=15)
-    owner = kv_get("owner_id")
-    if owner and str(cq["from"]["id"]) != owner:
+    uid = cq["from"]["id"]
+    if not is_allowed(uid):
+        return send(chat, refusal_text())
+    if is_owner(uid):
+        kv_set("owner_chat", chat)
+    data0 = data.split(":", 1)[0]
+    if data0 in ("admin", "ft", "users", "adduser", "udel"):
+        if not is_owner(uid):
+            return send(chat, ADMIN_ONLY)
+        if data0 == "admin":
+            return admin_panel(chat)
+        if data0 == "ft":
+            fid = data.split(":", 1)[1]
+            if fid not in [f[0] for f in FEATURES]:
+                return send(chat, "مفيش خاصية بالاسم ده.")
+            feature_set(fid, not feature_on(fid))
+            log("admin: feature %s -> %s" % (fid, "on" if feature_on(fid) else "off"))
+            return admin_panel(chat, message_id=cq["message"]["message_id"])
+        if data0 == "users":
+            return list_users(chat)
+        if data0 == "adduser":
+            if not feature_gate(chat, "adduser"):
+                return
+            db("INSERT OR REPLACE INTO state(chat_id,state) VALUES(?,?)", (chat, "adduser"))
+            return send(chat, "ابعت رقم الشخص (ID) أو يوزرنيمه بـ@:\nمثال: @username أو 123456789")
+        if data0 == "udel":
+            if not feature_gate(chat, "adduser"):
+                return
+            remove_user(int(data.split(":", 1)[1]))
+            return list_users(chat)
+    CB_FEATURE = {"rem": "reminders", "rl": "reminders", "rdel": "reminders",
+                  "watch": "watch", "wl": "watch", "wdel": "watch",
+                  "sum": "summary", "sumtime": "summary"}
+    fid = CB_FEATURE.get(data0)
+    if fid and not feature_gate(chat, fid):
         return
-    kv_set("owner_chat", chat)
     db("DELETE FROM state WHERE chat_id=?", (chat,))
     if data == "menu":
         return show_menu(chat)
@@ -616,7 +831,7 @@ def handle_cb(cq):
         rows.append([{"text": "⬅️ رجوع", "callback_data": "set"}])
         return send(chat, "الملخص اليومي يوصلك الساعة كام؟", reply_markup={"inline_keyboard": rows})
     if data.startswith("stim:"):
-        kv_set("daily_time", data.split(":")[1])
+        set_daily_time(chat, data.split(":")[1])
         return show_settings(chat)
     if data == "wl":
         return list_watches(chat)
@@ -639,36 +854,56 @@ def handle(u):
         return
     chat, uid = msg["chat"]["id"], msg["from"]["id"]
     text = (msg.get("text") or "").strip()
-    owner = kv_get("owner_id")
-    if not owner or str(uid) != owner:
-        return send(chat, "ده بوت خاص.")
-    kv_set("owner_chat", chat)
+    if not is_allowed(uid):
+        log("refused stranger %s" % uid)
+        return send(chat, refusal_text())
+    if is_owner(uid):
+        kv_set("owner_chat", chat)
     st = db("SELECT state FROM state WHERE chat_id=?", (chat,), one=True)
     state = st[0] if st else ""
     if not text:
         return show_menu(chat)
     low = _norm(text)
+    if text.startswith("/admin") or low in ("لوحه التحكم", "لوحة التحكم"):
+        if not is_owner(uid):
+            return send(chat, ADMIN_ONLY)
+        db("DELETE FROM state WHERE chat_id=?", (chat,))
+        return admin_panel(chat)
+    if text.startswith("/users") or low in ("الناس", "المستخدمين"):
+        if not is_owner(uid):
+            return send(chat, ADMIN_ONLY)
+        return list_users(chat)
+    if text.startswith("/adduser") or low in ("ضيف شخص", "اضافه شخص", "إضافة شخص"):
+        if not is_owner(uid):
+            return send(chat, ADMIN_ONLY)
+        if not feature_gate(chat, "adduser"):
+            return
+        db("INSERT OR REPLACE INTO state(chat_id,state) VALUES(?,?)", (chat, "adduser"))
+        return send(chat, "ابعت رقم الشخص (ID) أو يوزرنيمه بـ@:\nمثال: @username أو 123456789")
+    if state == "adduser":
+        db("DELETE FROM state WHERE chat_id=?", (chat,))
+        return do_add_user(chat, text)
     if text.startswith("/start") or text.startswith("/help") or low in ("مساعده", "help"):
         db("DELETE FROM state WHERE chat_id=?", (chat,))
         return show_menu(chat)
     if text.startswith("/reminders") or "تذكيراتي" in text:
-        return list_reminders(chat)
+        return list_reminders(chat) if feature_gate(chat, "reminders") else None
     if text.startswith("/watches") or "الصفحات" in text:
-        return list_watches(chat)
+        return list_watches(chat) if feature_gate(chat, "watch") else None
     if text.startswith("/summary") or "الملخص" in text:
-        return send(chat, build_summary(chat))
+        return send(chat, build_summary(chat)) if feature_gate(chat, "summary") else None
     if text.startswith("/settings") or "الاعدادات" in low:
         return show_settings(chat)
     urls = URL_RE.findall(text)
     if urls:
         db("DELETE FROM state WHERE chat_id=?", (chat,))
-        return add_watch(chat, text)
+        return add_watch(chat, text) if feature_gate(chat, "watch") else None
     if state == "rem" or re.search(r"(فكرني|ذكرني|remind)", low) or (re.search(r"\d", low) and state == "rem"):
         db("DELETE FROM state WHERE chat_id=?", (chat,))
-        return add_reminder(chat, text)
+        return add_reminder(chat, text) if feature_gate(chat, "reminders") else None
     if state == "watch":
         db("DELETE FROM state WHERE chat_id=?", (chat,))
-        return add_watch(chat, text)
+        return add_watch(chat, text) if feature_gate(chat, "watch") else None
     return send(chat, HELP_TEXT, reply_markup=MENU_BACK)
 
 
