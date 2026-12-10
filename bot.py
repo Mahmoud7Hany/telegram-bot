@@ -675,6 +675,52 @@ def handle(u):
 MENU_BACK = {"inline_keyboard": [[{"text": "⬅️ القائمة", "callback_data": "menu"}]]}
 
 
+# ---------------- bot profile (name / description / commands) ----------------
+BOT_DISPLAY_NAME = "مساعد حوده"
+BOT_SHORT_DESC = "مساعدك الشخصي: تذكيرات، متابعة أسعار وصفحات، وملخص يومي. ابعتلي وأنا أفكرك."
+BOT_DESC = ("بوت خاص بحوده: بيفكرك بميعادك، بيتابع أي صفحة أو سعر وبيقولك لو اتغير، "
+            "وبيبعتلك ملخص يومي بكل اللي جاي.\n"
+            "ابعت «فكرني بكرة ٥ العصر أروح الجيم» وهو يفهم، أو حط لينك صفحة وهو يراقبها.\n"
+            "البوت مقفول عليك انت بس.")
+BOT_COMMANDS = [
+    {"command": "start", "description": "القائمة الرئيسية"},
+    {"command": "reminders", "description": "تذكيراتك — اعرضها أو امسح واحدة"},
+    {"command": "watches", "description": "الصفحات والأسعار اللي بتتابعها"},
+    {"command": "summary", "description": "الملخص اليومي دلوقتي"},
+    {"command": "settings", "description": "ظبط وقت الملخص اليومي"},
+    {"command": "help", "description": "طريقة الاستخدام"},
+]
+
+
+def setup_profile():
+    """Set the bot name, descriptions and command list through the Bot API once at
+    startup, so it looks set up without opening BotFather. Never raises: if the
+    network is down it only logs and the bot keeps running."""
+    calls = [
+        ("setMyName", {"name": BOT_DISPLAY_NAME}),
+        ("setMyShortDescription", {"short_description": BOT_SHORT_DESC}),
+        ("setMyDescription", {"description": BOT_DESC}),
+        ("setMyCommands", {"commands": BOT_COMMANDS}),
+    ]
+    for method, payload in calls:
+        try:
+            r = api(method, payload, timeout=20)
+        except Exception as e:
+            r = {"ok": False, "error_code": -1, "description": repr(e)}
+        if r.get("ok"):
+            log("profile: %s ok" % method)
+        else:
+            log("profile: %s FAILED code=%s desc=%s" % (method, r.get("error_code"), r.get("description")))
+    try:
+        back = api("getMyCommands", {}, timeout=20)
+        if back.get("ok"):
+            log("profile: getMyCommands -> %d commands" % len(back.get("result") or []))
+        else:
+            log("profile: getMyCommands FAILED code=%s desc=%s" % (back.get("error_code"), back.get("description")))
+    except Exception as e:
+        log("profile: getMyCommands FAILED", repr(e))
+
+
 def main():
     global TOKEN
     lock = socket.socket()
@@ -712,6 +758,7 @@ def main():
         if me.get("error_code") == 401:
             return 4
     api("deleteWebhook", {"drop_pending_updates": False}, timeout=30)
+    setup_profile()
     threading.Thread(target=reminder_loop, daemon=True).start()
     threading.Thread(target=watch_loop, daemon=True).start()
     threading.Thread(target=summary_loop, daemon=True).start()
