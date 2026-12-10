@@ -640,9 +640,23 @@ def show_menu(chat):
     return send(chat, MENU_TEXT, reply_markup={"inline_keyboard": kb})
 
 
+TRANSFER_TEXT = ("🔑 نقل ملكية البوت\n\n"
+    "نقل الملكية بيتم جوه تليجرام نفسه عن طريق @BotFather، مش من هنا. الخطوات:\n\n"
+    "١. افتح @BotFather واختار البوت بتاعك من القايمة (وصفحة تعديل البوت نفسها فيها زرار Transfer Ownership).\n"
+    "٢. دوس Transfer Ownership واكتب يوزرنيمه الشخص اللي هيستلم البوت.\n"
+    "٣. الشخص ده لازم يكون فاتح شات مع @BotFather مرة على الأقل (يعني يقدر يستقبل رسالة منه)، وهو اللي يأكد النقل بنفسه.\n"
+    "٤. النقل بيتم بعد ما هو يأكد بس، ومش بيرجع تاني غير بموافقته.\n"
+    "٥. بعد النقل خلاص مش هتبقى المالك، وهتخسر لوحة التحكم دي.\n\n"
+    "⚠️ الشاشة دي دليل بس، مفيش حاجة بتتنقل من هنا.\n"
+    "ℹ️ مالك البوت الداخلي (اللي بيفتح لوحة التحكم دي) حاجة تانية خالص، وده بيفضل معاك دلوقتي.")
+
+TRANSFER_KB = {"inline_keyboard": [[{"text": "⬅️ رجوع", "callback_data": "admin"}]]}
+
+
 def admin_panel(chat, message_id=None):
     rows = [[{"text": "%s %s" % ("🟢" if feature_on(fid) else "🔴", label), "callback_data": "ft:" + fid}]
             for fid, label, _d, _x, _p in FEATURES]
+    rows.append([{"text": "🔑 نقل الملكية", "callback_data": "tr"}])
     rows.append([{"text": "⬅️ رجوع", "callback_data": "menu"}])
     txt = "🛠 لوحة التحكم\nدوس على أي خاصية تشغيل أو إيقاف. التغيير بيسري على الكل فورًا."
     if message_id:
@@ -818,11 +832,13 @@ def handle_cb(cq):
     if is_owner(uid):
         kv_set("owner_chat", chat)
     data0 = data.split(":", 1)[0]
-    if data0 in ("admin", "ft", "users", "adduser", "udel"):
+    if data0 in ("admin", "ft", "users", "adduser", "udel", "tr"):
         if not is_owner(uid):
             return send(chat, ADMIN_ONLY)
         if data0 == "admin":
             return admin_panel(chat)
+        if data0 == "tr":
+            return send(chat, TRANSFER_TEXT, reply_markup=TRANSFER_KB)
         if data0 == "ft":
             fid = data.split(":", 1)[1]
             if fid not in [f[0] for f in FEATURES]:
