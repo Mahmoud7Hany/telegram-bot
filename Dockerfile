@@ -8,6 +8,5 @@ WORKDIR /app
 COPY bot.py ./
 
 RUN mkdir -p /data
-VOLUME ["/data"]
 
 CMD ["python", "-u", "bot.py"]
