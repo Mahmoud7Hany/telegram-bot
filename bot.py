@@ -264,10 +264,14 @@ def event(chat, kind, text):
 # ---------------- feature registry ----------------
 # A new feature is one line here; it shows up in /admin on its own and starts ON.
 FEATURES = [
-    ("reminders", "التذكيرات", True),
-    ("watch", "متابعة الصفحات", True),
-    ("summary", "الملخص اليومي", True),
-    ("adduser", "إضافة أشخاص", True),
+    ("reminders", "التذكيرات", True,
+     "بفكرك بأي حاجة تقولها بكلامك العادي. اكتب: «فكرني بكرة ٥ العصر أروح الجيم» وأنا أبعتلك في معادها.", "all"),
+    ("watch", "متابعة الصفحات", True,
+     "بتابع صفحة أو سعر وأبلغك أول ما يتغير. ابعت اللينك وقوللي تتابع إيه: السعر أو كلمة معينة أو التوفر.", "all"),
+    ("summary", "الملخص اليومي", True,
+     "ببعتلك رسالة واحدة كل يوم فيها تذكيرات النهاردة وأي تغييرات حصلت. تظبط معادها من الإعدادات.", "all"),
+    ("adduser", "إضافة أشخاص", True,
+     "صاحب البوت بس هو اللي يضيف حد. لو اتضفت، البوت يرد عليك ويبقى لك تذكيراتك وملخصك لوحدك.", "owner"),
 ]
 FEATURE_OFF = "الخاصية دي مقفولة مؤقتًا من صاحب البوت."
 ADMIN_ONLY = "اللوحة دي لصاحب البوت بس."
@@ -630,6 +634,7 @@ HELP_TEXT = ("قول: «فكرني بكرة ٥ العصر أروح الجيم».
 
 def show_menu(chat):
     kb = [row[:] for row in MENU_KB["inline_keyboard"]]
+    kb.append([{"text": "📖 الخصائص", "callback_data": "help"}])
     if is_owner(chat):
         kb.append([{"text": "🛠 لوحة التحكم", "callback_data": "admin"}])
     return send(chat, MENU_TEXT, reply_markup={"inline_keyboard": kb})
@@ -637,12 +642,44 @@ def show_menu(chat):
 
 def admin_panel(chat, message_id=None):
     rows = [[{"text": "%s %s" % ("🟢" if feature_on(fid) else "🔴", label), "callback_data": "ft:" + fid}]
-            for fid, label, _d in FEATURES]
+            for fid, label, _d, _x, _p in FEATURES]
     rows.append([{"text": "⬅️ رجوع", "callback_data": "menu"}])
     txt = "🛠 لوحة التحكم\nدوس على أي خاصية تشغيل أو إيقاف. التغيير بيسري على الكل فورًا."
     if message_id:
         return edit(chat, message_id, txt, reply_markup={"inline_keyboard": rows})
     return send(chat, txt, reply_markup={"inline_keyboard": rows})
+
+
+def features_text(chat):
+    """User-facing explanation of every feature, for everybody.
+
+    NOTE: the registry's permission field ("all"/"owner") gates the ACTION, never
+    the explanation. A normal user must still read about "إضافة أشخاص" even though
+    only the owner can do it: the owner may add people later, and hiding the line
+    made the list look like the bot cannot do it at all. Do not filter this list by
+    permission.
+    """
+    out = ["البوت ده بيعمل ايه:"]
+    for fid, label, _d, why, _perm in FEATURES:
+        if feature_on(fid):
+            out.append("\n• %s\n%s" % (label, why))
+        else:
+            out.append("\n• %s — مقفولة مؤقتًا" % label)
+    out.append("\n\nأي حاجة جديدة تتضاف هتلاقيها هنا.")
+    return "".join(out)
+
+
+def empty_view(chat, line, add_label, add_cb):
+    """Shared empty state: one line, the button that starts this feature's own add
+    flow, and back. Every list uses it, so a new feature gets it for free."""
+    return send(chat, line, reply_markup={"inline_keyboard": [
+        [{"text": add_label, "callback_data": add_cb}],
+        [{"text": "⬅️ رجوع", "callback_data": "menu"}],
+    ]})
+
+
+def show_features(chat):
+    return send(chat, features_text(chat), reply_markup=BACK)
 
 
 def list_users(chat):
@@ -695,7 +732,7 @@ def list_reminders(chat):
     rows = db("SELECT id,text,due_at,repeat FROM reminders WHERE chat_id=? AND done=0 ORDER BY due_at LIMIT 30",
               (chat,), many=True)
     if not rows:
-        return send(chat, "مفيش تذكيرات.", reply_markup=BACK)
+        return empty_view(chat, "مفيش تذكيرات لسه.", "➕ تذكير جديد", "rem")
     kb = [[{"text": ("🗑 %s — %s%s" % (when_phrase(d), t, " (يومي)" if rp else ""))[:60],
             "callback_data": "rdel:%d" % i}] for i, t, d, rp in rows]
     kb.append([{"text": "⬅️ رجوع", "callback_data": "menu"}])
@@ -706,7 +743,7 @@ def list_watches(chat):
     rows = db("SELECT id,url,kind,target,label,last_value FROM watchers WHERE chat_id=? AND active=1 ORDER BY id",
               (chat,), many=True)
     if not rows:
-        return send(chat, "مفيش صفحات بتتابعها.", reply_markup=BACK)
+        return empty_view(chat, "مفيش صفحات بتتابعها لسه.", "👀 متابعة صفحة", "watch")
     kb = [[{"text": ("🗑 %s — %s" % (r[4] or r[1][:25], watch_describe({"kind": r[2], "target": r[3]})))[:60],
             "callback_data": "wdel:%d" % r[0]}] for r in rows]
     kb.append([{"text": "⬅️ رجوع", "callback_data": "menu"}])
@@ -814,6 +851,8 @@ def handle_cb(cq):
     db("DELETE FROM state WHERE chat_id=?", (chat,))
     if data == "menu":
         return show_menu(chat)
+    if data == "help":
+        return show_features(chat)
     if data == "dl":
         return list_reminders(chat)
     if data == "rem":
@@ -883,6 +922,9 @@ def handle(u):
     if state == "adduser":
         db("DELETE FROM state WHERE chat_id=?", (chat,))
         return do_add_user(chat, text)
+    if text.startswith("/features") or low in ("الخصايص", "خصايص البوت"):
+        db("DELETE FROM state WHERE chat_id=?", (chat,))
+        return show_features(chat)
     if text.startswith("/start") or text.startswith("/help") or low in ("مساعده", "help"):
         db("DELETE FROM state WHERE chat_id=?", (chat,))
         return show_menu(chat)
@@ -923,6 +965,7 @@ BOT_COMMANDS = [
     {"command": "watches", "description": "الصفحات والأسعار اللي بتتابعها"},
     {"command": "summary", "description": "الملخص اليومي دلوقتي"},
     {"command": "settings", "description": "ظبط وقت الملخص اليومي"},
+    {"command": "features", "description": "الخصائص وشرح كل واحدة"},
     {"command": "help", "description": "طريقة الاستخدام"},
 ]
 
@@ -982,6 +1025,10 @@ def main():
         log("OWNER_ID is missing: refusing to start")
         return 5
     kv_set("owner_id", oid)
+    blank = [f[0] for f in FEATURES if len(f) < 5 or not str(f[3]).strip() or f[4] not in ("all", "owner")]
+    if blank:
+        log("feature registry incomplete (no user-facing explanation): %s" % ", ".join(blank))
+        return 6
     y, mo, d, h, mi = cairo_parts(time.time())
     if not kv_get("daily_last") and (h * 60 + mi) >= int(kv_get("daily_time", "1260")):
         kv_set("daily_last", "%04d-%02d-%02d" % (y, mo, d))
