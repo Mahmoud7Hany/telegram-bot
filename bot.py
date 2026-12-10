@@ -482,8 +482,8 @@ def summary_loop():
 # ---------------- menus + handlers ----------------
 MENU_TEXT = "أهلاً يا حوده 👋\nاختار:"
 MENU_KB = {"inline_keyboard": [
-    [{"text": "⏰ تذكير جديد", "callback_data": "rem"}, {"text": "⏰ تذكيراتي", "callback_data": "rl"}],
-    [{"text": "👀 متابعة صفحة", "callback_data": "watch"}, {"text": "📋 الملخص اليومي", "callback_data": "sum"}],
+    [{"text": "➕ تذكير جديد", "callback_data": "rem"}, {"text": "⏰ تذكيراتي", "callback_data": "rl"}],
+    [{"text": "👀 متابعة صفحة", "callback_data": "watch"}, {"text": "📊 الملخص اليومي", "callback_data": "sum"}],
     [{"text": "⚙️ الإعدادات", "callback_data": "set"}],
 ]}
 SET_KB = {"inline_keyboard": [
