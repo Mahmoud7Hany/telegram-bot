@@ -1881,7 +1881,7 @@ def handle_cb(cq):
         return r if r.get("ok") else send(chat, FEATURE_OFF)
 
     if data0 in ("admin", "ft", "users", "adduser", "uitem", "udelq", "udel", "tr", "adm",
-                 "aimode", "aise",
+                 "aimode", "aise", "aipay",
                  "stats", "cap", "umute", "nadd", "nign", "backup", "restore"):
         if not is_owner(uid):
             return send(chat, ADMIN_ONLY)
@@ -1909,7 +1909,28 @@ def handle_cb(cq):
                             [{"text": ("✅ " if ai_mode() == "all" else "") + "يعمل للكل", "callback_data": "aise:all"}],
                             [{"text": ("✅ " if ai_mode() == "owner" else "") + "مخفي (للمالك بس)", "callback_data": "aise:owner"}],
                             [{"text": ("✅ " if ai_mode() == "off" else "") + "مقفول", "callback_data": "aise:off"}],
+                            [{"text": "🔐 اللي بيتبعت لجوجل: " + AI_PAYLOAD_LABEL[ai_payload()],
+                              "callback_data": "aipay"}],
                             nav("admin")]})
+        if data0 == "aipay" and not arg:
+            return edit(chat, mid, "🔐 إيه اللي المساعد يبعته لجوجل؟\n\n"
+                                   "• مفيش بيانات (الأكثر خصوصية): بيتبعت كلامك انت بس، من غير أي حاجة من بياناتك.\n"
+                                   "• أرقام بس: بيتبعت كلامك + عدد التذكيرات والمصاريف (أرقام من غير نصوص).\n"
+                                   "• كل البيانات: بيتبعت كلامك + تذكيراتك ومصاريفك وإعداداتك (بياناتك تروح لجوجل).\n\n"
+                                   "المهم: أسئلتك عن تذكيراتك ومصاريفك وإعداداتك البوت بيرد عليها من عنده، "
+                                   "مش بيبعتها لجوجل خالص.\n"
+                                   "ولما المساعد يبقى «مخفي» مفيش أي بيانات بتطلع مهما كان الاختيار.\n\n"
+                                   "الحالي: %s" % AI_PAYLOAD_LABEL[ai_payload()],
+                        reply_markup={"inline_keyboard": [
+                            [{"text": ("✅ " if ai_payload() == "none" else "") + "مفيش بيانات", "callback_data": "aipay:none"}],
+                            [{"text": ("✅ " if ai_payload() == "nums" else "") + "أرقام بس", "callback_data": "aipay:nums"}],
+                            [{"text": ("✅ " if ai_payload() == "full" else "") + "كل البيانات", "callback_data": "aipay:full"}],
+                            nav("aimode")]})
+        if data0 == "aipay" and arg in AI_PAYLOAD_MODES:
+            ai_payload_set(arg)
+            log("admin: ai payload -> %s" % ai_payload())
+            return edit(chat, mid, "✅ بقى: %s" % AI_PAYLOAD_LABEL[ai_payload()],
+                        reply_markup={"inline_keyboard": [nav("aimode")]})
         if data0 == "aise":
             ai_mode_set(arg)
             log("admin: ai mode -> %s" % ai_mode())
@@ -2420,6 +2441,8 @@ def handle(u):
             return
         return list_reminders(chat) if wants_delete(text) else reminders_home(chat)
     if ai_enabled(chat):
+        if ai_local(chat, text):
+            return
         if ai_turn(chat, text):
             return
     elif not ai_visible(chat):
@@ -2487,6 +2510,10 @@ AI_SYSTEM = """انت «مساعد حوده» — مساعد شخصي جوه ت�
 - متقولش إنك عملت حاجة إلا لو عملتها فعلاً بأكشن."""
 
 
+AI_PAYLOAD_MODES = ("none", "nums", "full")
+AI_PAYLOAD_LABEL = {"none": "مفيش بيانات (الأكثر خصوصية)",
+                    "nums": "أرقام بس (من غير نصوص)",
+                    "full": "كل البيانات (مش منصوح بيه)"}
 AI_MODES = ("all", "owner", "off")
 AI_MODE_LABEL = {"all": "يعمل للكل", "owner": "مخفي (للمالك بس)", "off": "مقفول"}
 
@@ -2498,6 +2525,42 @@ def ai_mode():
 
 def ai_mode_set(m):
     kv_set("ai_mode", m if m in AI_MODES else "all")
+
+
+def ai_payload():
+    lvl = kv_get("ai_payload", "none") or "none"
+    return lvl if lvl in AI_PAYLOAD_MODES else "none"
+
+
+def ai_payload_set(lvl):
+    kv_set("ai_payload", lvl if lvl in AI_PAYLOAD_MODES else "none")
+
+
+def ai_payload_eff(chat):
+    """What actually goes to the model. «مخفي» never sends his records, whatever the setting."""
+    if ai_mode() == "owner":
+        return "none"
+    return ai_payload()
+
+
+def ai_numbers(chat):
+    """Counts only: no reminder texts, no amounts, no ids, no settings."""
+    now = time.time()
+    a, b = month_bounds(now)
+    rem = db("SELECT COUNT(*) FROM reminders WHERE chat_id=? AND done=0", (chat,), one=True)[0]
+    n = db("SELECT COUNT(*) FROM expenses WHERE chat_id=? AND ts>=? AND ts<?", (chat, a, b), one=True)[0]
+    w = db("SELECT COUNT(*) FROM watchers WHERE chat_id=? AND active=1", (chat,), one=True)[0]
+    return "عدد تذكيرات جاية: %d، عدد مصاريف الشهر: %d، عدد صفحات متابعة: %d" % (rem, n, w)
+
+
+def ai_system_for(chat, lvl):
+    """Static rules plus, only if he opted in, a short data block."""
+    extra = ""
+    if lvl == "nums":
+        extra = "\n\nأرقام عامة بس (من غير نصوص): " + ai_numbers(chat)
+    elif lvl == "full":
+        extra = "\n\n--- بيانات حوده دلوقتي ---\n" + ai_snapshot(chat)
+    return AI_SYSTEM + extra
 
 
 def ai_visible(chat):
@@ -2854,6 +2917,37 @@ def ai_do(chat, act, confirm=True):
     return False
 
 
+AI_GREET = ("السلام عليكم", "سلام عليكم", "ازيك", "إزيك", "اخبارك", "أخبارك", "عامل ايه", "عامل إيه",
+            "صباح الخير", "مساء الخير", "هاي", "hello", "hi", "اهلا", "أهلا", "اهلا بيك")
+
+
+def ai_local(chat, text):
+    """Answers about his own records come from the bot's code, so nothing leaves the server."""
+    low = (text or "").strip().lower().strip(" .!؟?،,")
+    if not low:
+        return False
+    if feature_on("reminders") and any(k in low for k in (
+            "تذكيراتي", "تذكيري", "فكرتني بايه", "فكرتني بإيه", "مواعيدي", "قايمة التذكيرات")):
+        return list_reminders(chat) is not None
+    if feature_on("expenses") and any(k in low for k in (
+            "صرفت كام", "صرفت قد ايه", "مصاريفي", "مصروفي", "ملخص المصاريف")):
+        send(chat, expenses_text(chat), reply_markup=kb_with_nav([], "menu"))
+        return True
+    if any(k in low for k in ("اعداداتي", "إعداداتي", "الاعدادات", "الإعدادات")):
+        return show_settings(chat) is not None
+    if feature_on("weekly") and any(k in low for k in ("ملخص الاسبوع", "ملخص الأسبوع")):
+        send(chat, weekly_text(chat), reply_markup=kb_with_nav([], "menu"))
+        return True
+    if any(k in low for k in ("تقدر تعمل ايه", "تقدر تعمل إيه", "بتعرف تعمل ايه",
+                              "بتعرف تعمل إيه", "امكانياتك", "إمكانياتك")):
+        return ai_capabilities(chat) is not None
+    if low in AI_GREET or low.startswith(("صباح الخير", "مساء الخير", "السلام عليكم")):
+        send(chat, "أهلاً يا حوده 👋 أنا معاك. تحب نعمل إيه؟",
+             reply_markup=kb_with_nav([], "menu"))
+        return True
+    return False
+
+
 def ai_screen(chat):
     if not ai_visible(chat):
         return send(chat, FEATURE_OFF)
@@ -2872,11 +2966,10 @@ def ai_turn(chat, text):
         send(chat, "🧠 وصلت لحد رسايل المساعد النهاردة (%s). نكمل بكرة، أو من الأزرار 👇"
              % ar_digits(str(AI_CAP_DAY)), reply_markup=kb_with_nav([], "menu"))
         return True
-    turns = ai_hist(chat)
-    turns.append({"role": "user", "text": text})
+    lvl = ai_payload_eff(chat)
     try:
-        raw = AIMOD.ask(AI_SYSTEM + "\n\n--- بيانات حوده دلوقتي ---\n" + ai_snapshot(chat),
-                        turns[-AI_HIST_MAX:])
+        raw = AIMOD.ask(ai_system_for(chat, lvl), [{"role": "user", "text": text}])
+        log("ai: sent level=%s chars=%d" % (lvl, len(text)))
     except Exception as e:
         log("ai: failed %r" % e)
         kv_set("aipending:%s" % chat, text)  # his message is never lost
@@ -2889,8 +2982,6 @@ def ai_turn(chat, text):
     kv_set("aipending:%s" % chat, "")
     data = ai_parse(raw)
     say = str(data.get("say") or "").strip()
-    turns.append({"role": "model", "text": say or "تمام"})
-    ai_hist_set(chat, turns)
     act = data.get("action") if isinstance(data.get("action"), dict) else None
     aname = (act or {}).get("name")
     handled = ai_do(chat, act)
