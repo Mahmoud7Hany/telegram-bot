@@ -763,6 +763,8 @@ FEATURES = [
      "رسالة كل أسبوع فيها اللي جاي من تذكيرات وأي تغييرات في الصفحات اللي بتتابعها. تظبط يومها ووقتها.", "all"),
     ("templates", "قوالب جاهزة", True,
      "قوالب بضغطة: دوا كل يوم، فاتورة أول الشهر، موعد — بسألك بس الناقص وأعمل التذكير.", "all"),
+    ("ai", "المساعد الذكي", True,
+     "بتكلمني عادي زي أي شات وأنا أفهمك وأنفّذ: أعملك تذكير، أسجّل مصروف، وأجاوبك عن تذكيراتك ومصاريفك بالعامية.", "all"),
     ("adduser", "إضافة أشخاص", True,
      "صاحب البوت بس هو اللي يضيف حد. لو اتضفت، البوت يرد عليك ويبقى لك تذكيراتك وملخصك لوحدك.", "owner"),
 ]
@@ -1236,7 +1238,7 @@ HOME_FEATURES = [
     [{"text": "⏰ التذكيرات", "callback_data": "remhome"}, {"text": "👀 المتابعات", "callback_data": "watchhome"}],
     [{"text": "📊 الملخص اليومي", "callback_data": "sum"}, {"text": "⚙️ الإعدادات", "callback_data": "set"}],
     [{"text": "🧾 المصاريف", "callback_data": "exp"}, {"text": "📋 قوالب", "callback_data": "tpl"}],
-    [{"text": "📖 الخصائص", "callback_data": "help"}],
+    [{"text": "🧠 المساعد", "callback_data": "ai"}, {"text": "📖 الخصائص", "callback_data": "help"}],
 ]
 
 
@@ -1258,7 +1260,8 @@ HELP_TEXT = ("قول: «فكرني بكرة ٥ العصر أروح الجيم».
 def show_menu(chat):
     kb = []
     for row in HOME_FEATURES:
-        keep = [b for b in row if feature_on(TOGGLE_OF_CB.get(b["callback_data"]))]
+        keep = [b for b in row if feature_on(TOGGLE_OF_CB.get(b["callback_data"]))
+                and (b["callback_data"] != "ai" or ai_visible(chat))]
         if keep:
             kb.append(keep)
     if is_owner(chat):
@@ -1281,9 +1284,11 @@ TRANSFER_KB = {"inline_keyboard": [nav("admin")]}
 
 def admin_panel(chat, message_id=None):
     rows = [[{"text": "%s %s" % ("🟢" if feature_on(fid) else "🔴", label), "callback_data": "ft:" + fid}]
-            for fid, label, _d, _x, _p in FEATURES]
+            for fid, label, _d, _x, _p in FEATURES if fid != "ai"]
     rows.append([{"text": "▶️ تشغيل" if is_paused() else "⏸ إيقاف مؤقت",
                   "callback_data": "adm:resume" if is_paused() else "adm:pause"}])
+    rows.append([{"text": "🧠 المساعد: %s" % AI_MODE_LABEL.get(ai_mode(), "يعمل للكل"),
+                  "callback_data": "aimode"}])
     rows.append([{"text": "📊 الإحصائيات", "callback_data": "stats"}])
     rows.append([{"text": "💾 نسخة احتياطية", "callback_data": "backup"},
                  {"text": "♻️ استرجاع", "callback_data": "restore"}])
@@ -1313,6 +1318,8 @@ def features_text(chat):
     """
     out = ["البوت ده بيعمل ايه:"]
     for fid, label, _d, why, _perm in FEATURES:
+        if fid == "ai" and not ai_visible(chat):
+            continue
         if feature_on(fid):
             out.append("\n• %s\n%s" % (label, why))
     out.append("\n\nأي حاجة جديدة تتضاف هتلاقيها هنا.")
@@ -1874,6 +1881,7 @@ def handle_cb(cq):
         return r if r.get("ok") else send(chat, FEATURE_OFF)
 
     if data0 in ("admin", "ft", "users", "adduser", "uitem", "udelq", "udel", "tr", "adm",
+                 "aimode", "aise",
                  "stats", "cap", "umute", "nadd", "nign", "backup", "restore"):
         if not is_owner(uid):
             return send(chat, ADMIN_ONLY)
@@ -1891,6 +1899,21 @@ def handle_cb(cq):
             db("INSERT OR REPLACE INTO state(chat_id,state) VALUES(?,?)", (chat, "restore"))
             return send(chat, "ابعت ملف النسخة نفسه (الـJSON اللي البوت بعتهولك).",
                         reply_markup=kb_with_nav([], "admin"))
+        if data0 == "aimode":
+            return edit(chat, mid, "🧠 المساعد الذكي — بيظهر لمين؟\n\n"
+                                   "• يعمل للكل: أي حد بيستخدم البوت يشوفه ويستخدمه.\n"
+                                   "• مخفي (للمالك بس): انت بس اللي شايفه وشغال، والناس مش شايفينه خالص.\n"
+                                   "• مقفول: مقفول للكل لحد ما ترجع تشغله.\n\n"
+                                   "الحالي: %s" % AI_MODE_LABEL.get(ai_mode(), "يعمل للكل"),
+                        reply_markup={"inline_keyboard": [
+                            [{"text": ("✅ " if ai_mode() == "all" else "") + "يعمل للكل", "callback_data": "aise:all"}],
+                            [{"text": ("✅ " if ai_mode() == "owner" else "") + "مخفي (للمالك بس)", "callback_data": "aise:owner"}],
+                            [{"text": ("✅ " if ai_mode() == "off" else "") + "مقفول", "callback_data": "aise:off"}],
+                            nav("admin")]})
+        if data0 == "aise":
+            ai_mode_set(arg)
+            log("admin: ai mode -> %s" % ai_mode())
+            return admin_panel(chat, message_id=mid)
         if data0 == "stats":
             return stats_view(chat)
         if data0 == "umute":
@@ -2084,6 +2107,31 @@ def handle_cb(cq):
         return show_menu(chat)
     if data == "help":
         return show_features(chat)
+    if data0 == "ai":
+        return ai_screen(chat)
+    if data0 == "aiconf":
+        raw = kv_get("aiconfirm:%s" % chat, "")
+        kv_set("aiconfirm:%s" % chat, "")
+        try:
+            act = json.loads(raw)
+        except Exception:
+            act = None
+        if not act:
+            return edit(chat, mid, "مفيش حاجة مستنية تأكيد.", reply_markup=kb_with_nav([], "admin"))
+        if ai_do(chat, act, confirm=False):
+            return
+        return edit(chat, mid, "مقدرتش أنفّذها. جرّب من اللوحة.", reply_markup=kb_with_nav([], "admin"))
+    if data0 == "aicancel":
+        kv_set("aiconfirm:%s" % chat, "")
+        return edit(chat, mid, "تمام، لغيت. مفيش حاجة اتغيرت.", reply_markup=kb_with_nav([], "menu"))
+    if data0 == "airetry":
+        txt = kv_get("aipending:%s" % chat, "")
+        if not txt:
+            return edit(chat, mid, "مفيش رسالة محفوظة. اكتب تاني وأنا معاك.",
+                        reply_markup=kb_with_nav([], "menu"))
+        if ai_turn(chat, txt):
+            return
+        return edit(chat, mid, AI_DOWN, reply_markup=kb_with_nav([], "menu"))
     if data0 in ("back", "menu") and (db("SELECT state FROM state WHERE chat_id=?", (chat,), one=True) or [""])[0].startswith("tplnew"):
         db("DELETE FROM state WHERE chat_id=?", (chat,))
     if data0 == "back":
@@ -2183,6 +2231,8 @@ def handle(u):
     if state == "adduser":
         db("DELETE FROM state WHERE chat_id=?", (chat,))
         return do_add_user(chat, text)
+    if text.startswith("/ai") or low in ("المساعد", "مساعد"):
+        return ai_screen(chat)
     if text.startswith("/features") or low in ("الخصايص", "خصايص البوت"):
         db("DELETE FROM state WHERE chat_id=?", (chat,))
         return show_features(chat)
@@ -2356,7 +2406,7 @@ def handle(u):
     _intent = detect_intent(text)
     # With the assistant on, a bare "بكرة ٥ العصر أروح الجيم" is its business: it reads
     # the sentence and makes the reminder itself. Without a key the old parser does it.
-    if not ai_enabled() and _intent not in ("watch", "manage"):
+    if not ai_enabled(chat) and _intent not in ("watch", "manage"):
         _r = parse_reminder(text)
         if not _r.get("error"):
             db("DELETE FROM state WHERE chat_id=?", (chat,))
@@ -2366,12 +2416,14 @@ def handle(u):
         return send(chat, "ابعت اللينك، وتحته إيه اللي أتابعه:\n«سعر» أو «كلمة: ...» أو «توفر»",
                     reply_markup=kb_with_nav([], "watchhome"))
     if _intent == "manage":
-        if wants_delete(text) and ai_enabled() and ai_turn(chat, text):
+        if wants_delete(text) and ai_enabled(chat) and ai_turn(chat, text):
             return
         return list_reminders(chat) if wants_delete(text) else reminders_home(chat)
-    if ai_enabled():
+    if ai_enabled(chat):
         if ai_turn(chat, text):
             return
+    elif not ai_visible(chat):
+        return send(chat, HELP_TEXT, reply_markup=kb_with_nav([], "menu"))
     else:
         return send(chat, AI_MISSING, reply_markup=kb_with_nav([], "menu"))
     return send(chat, HELP_TEXT, reply_markup=kb_with_nav([], "menu"))
@@ -2384,6 +2436,9 @@ def handle(u):
 AI_MISSING = ("🧠 المساعد الذكي مش متشغّل لسه (مفتاح الـAI مش متحط).\n"
               "كل الأزرار شغالة زي ما هي 👇")
 AI_DOWN = "المساعد مش راد دلوقتي. جرّب تاني بعد شوية، أو استخدم الأزرار 👇"
+AI_BUSY = "المساعد مشغول شوية دلوقتي (جوجل رجّع خطأ مؤقت). دوس «جرّب تاني» 👇"
+AI_RATE = ("المساعد واصل لحد الرسايل المسموح بيها في الخطة المجانية دلوقتي.\n"
+           "جرّب بعد دقيقة، أو من الأزرار 👇")
 AI_CAP_DAY = 200
 AI_HIST_MAX = 8
 AI_SYSTEM = """انت «مساعد حوده» — مساعد شخصي جوه تليجرام.
@@ -2397,11 +2452,30 @@ AI_SYSTEM = """انت «مساعد حوده» — مساعد شخصي جوه ت�
 
 الأكشنات المتاحة:
 - reminder_create: {"text": "نص التذكير بكلامه", "when": "الوقت بكلامه زي ما قاله"}
+- reminder_edit: {"id": رقم, "text": "النص الجديد أو سيبها فاضية", "when": "الوقت الجديد أو سيبها فاضية"}
 - reminder_delete: {"id": رقم التذكير من القايمة اللي تحت}
 - reminder_list: {}
 - expense_add: {"amount": رقم, "cat": "أكل أو مواصلات أو فاتورة أو دوا أو بيت أو غير كده", "note": "كلمة عنه"}
 - expense_summary: {}
 - expenses_list: {}
+- expense_delete: {"id": رقم المصروف من «آخر مصاريف»}
+- template_list: {}
+- template_create: {"name": "اسم التذكير", "repeat": "once أو daily أو weekly أو monthly", "when": "الوقت بكلامه"}
+- weekly_summary: {}
+- settings_read: {}
+- capabilities: {} — استخدمها لو سألك «تقدر تعمل إيه» أو «بتعرف تعمل إيه»
+
+أكشنات المالك بس (لو اللي بيتكلم مش المالك متستخدمهاش):
+- admin_stats: {}
+- admin_users: {}
+- admin_backup: {}
+- admin_pause: {} و admin_resume: {}
+- admin_set_feature: {"feature": "reminders/watch/summary/photo/expenses/weekly/templates/adduser", "on": true/false}
+- admin_set_cap: {"kind": "reminders أو watch", "n": رقم}
+- admin_remove_user: {"id": رقم الشخص}
+- admin_ai_mode: {"mode": "all أو owner أو off"}
+الأكشنات الخطيرة (الإيقاف/التشغيل، تغيير خصيصة، تغيير حد، شيل شخص) البوت نفسه بيسأل تأكيد قبل ما ينفّذها،
+فانت نفّذها عادي من غير ما تسأل انت تاني.
 
 قواعد:
 - «فكرني / ذكرني / نبهني» = reminder_create. وكمان لو الجملة فيها وقت وحاجة يعملها حتى من
@@ -2413,8 +2487,31 @@ AI_SYSTEM = """انت «مساعد حوده» — مساعد شخصي جوه ت�
 - متقولش إنك عملت حاجة إلا لو عملتها فعلاً بأكشن."""
 
 
-def ai_enabled():
-    return bool(AIMOD and AIMOD.available())
+AI_MODES = ("all", "owner", "off")
+AI_MODE_LABEL = {"all": "يعمل للكل", "owner": "مخفي (للمالك بس)", "off": "مقفول"}
+
+
+def ai_mode():
+    m = kv_get("ai_mode", "all") or "all"
+    return m if m in AI_MODES else "all"
+
+
+def ai_mode_set(m):
+    kv_set("ai_mode", m if m in AI_MODES else "all")
+
+
+def ai_visible(chat):
+    """all: everybody. owner: only the owner, invisible to anyone else. off: nobody."""
+    m = ai_mode()
+    if m == "all":
+        return True
+    if m == "owner":
+        return is_owner(chat)
+    return False
+
+
+def ai_enabled(chat):
+    return bool(AIMOD and AIMOD.available() and ai_visible(chat))
 
 
 def ai_hist(chat):
@@ -2458,11 +2555,30 @@ def ai_snapshot(chat):
               "GROUP BY cat ORDER BY 2 DESC LIMIT 6", (chat, a, b), many=True)
     parts = "، ".join("%s %s" % (c, ar_digits("%g" % s)) for c, s in cats) if cats else "مفيش تقسيم"
     w = db("SELECT COUNT(*) FROM watchers WHERE chat_id=? AND active=1", (chat,), one=True)[0]
+    exp_rows = db("SELECT id,amount,cat FROM expenses WHERE chat_id=? ORDER BY ts DESC LIMIT 5", (chat,), many=True)
+    exp_ids = "، ".join("#%d %s جنيه %s" % (i, ar_digits("%g" % am), c) for i, am, c in exp_rows) or "مفيش"
+    daily = kv_get("daily_time:%s" % chat, "1380")
+    try:
+        daily_min = int(daily)
+    except Exception:
+        daily_min = 1380
+    wd = kv_get("weekly_day:%s" % chat, "")
+    wt = kv_get("weekly_time:%s" % chat, "")
+    extra = ("إعدادات: الملخص اليومي %s، الملخص الأسبوعي %s، المتابعات %d صفحة، القوالب: دوا/فاتورة/موعد/إيجار/قسط/إنترنت/مواصلات/مرتب"
+             % (clock(cairo_to_utc(2026, 1, 1, daily_min // 60, daily_min % 60)),
+                (("%s %s" % (WD_AR[int(wd)] if wd.isdigit() and int(wd) < 7 else "", wt)) if wd else "مش متظبط"),
+                w))
+    if is_owner(chat):
+        on = "، ".join("%s=%s" % (label, "شغال" if feature_on(fid) else "مقفول") for fid, label, _d, _x, _p in FEATURES)
+        extra += ("\nالمالك: المساعد %s، البوت %s، الخصائص: %s، حدود: تذكيرات %d ومتابعات %d"
+                  % (AI_MODE_LABEL.get(ai_mode(), ""), "مقفول مؤقتًا" if is_paused() else "شغال",
+                     on, cap_of("reminders"), cap_of("watch")))
+    extra += "\nآخر مصاريف: " + exp_ids
     return ("دلوقتي: %s الساعة %s (توقيت القاهرة)\n"
             "تذكيرات جاية:\n%s\n"
             "مصاريف الشهر: %s جنيه في %d مصروف (%s)\n"
-            "صفحات بيتابعها: %d" % (full_date(now), clock(now), rem,
-                                    ar_digits("%g" % (tot or 0)), n, parts, w))
+            "صفحات بيتابعها: %d\n%s" % (full_date(now), clock(now), rem,
+                                        ar_digits("%g" % (tot or 0)), n, parts, w, extra))
 
 
 def ai_parse(raw):
@@ -2482,7 +2598,117 @@ def ai_parse(raw):
     return {"say": (raw or "").strip(), "action": None}
 
 
-def ai_do(chat, act):
+def ai_confirm(chat, act, line):
+    """Destructive or other-people's-data actions ask first, then run from the button."""
+    kv_set("aiconfirm:%s" % chat, json.dumps(act, ensure_ascii=False))
+    return send(chat, line + "\n\nأأكّد؟", reply_markup={"inline_keyboard": [
+        [{"text": "✅ أيوه نفّذها", "callback_data": "aiconf"}],
+        [{"text": "❌ إلغاء", "callback_data": "aicancel"}], nav("menu")]})
+
+
+AI_SHORT = {
+    "reminders": "أعملك تذكير، أعدّله، أمسحه، وأقولك عليه",
+    "templates": "أجهزلك تذكير من قالب جاهز",
+    "expenses": "أسجل مصروف وأحسبلك صرفت كام",
+    "weekly": "أديك ملخص أسبوعك",
+    "summary": "أظبطلك الملخص اليومي",
+    "watch": "أتابعلك صفحة أو سعر وأنبهك",
+    "photo": "أستقبل صورك وأحفظها",
+    "adduser": "أضيفلك شخص للبوت",
+}
+
+
+def ai_capabilities(chat):
+    """Built from the same FEATURES list /features uses: one line per thing, grouped short."""
+    lines = ["أقدر أعمل الحاجات دي:"]
+    for fid, label, _d, _why, _perm in FEATURES:
+        if fid == "ai" or not feature_on(fid):
+            continue
+        short = AI_SHORT.get(fid, "")
+        lines.append("• %s%s" % (label, (" — " + short) if short else ""))
+    if is_owner(chat):
+        lines.append("")
+        lines.append("وكمان كمالك:")
+        for ln in ("الإحصائيات والمستخدمين", "نسخة احتياطية", "إيقاف وتشغيل البوت",
+                   "قفل وتشغيل أي خاصية", "حدود الاستخدام", "شيل شخص", "وضع المساعد"):
+            lines.append("• " + ln)
+    return send(chat, "\n".join(lines), reply_markup=kb_with_nav([], "menu"))
+
+
+def ai_admin(chat, name, a, confirm=True):
+    """Owner actions from the panel. Anything that touches other people asks first."""
+    if name == "admin_stats":
+        return stats_view(chat) is not None
+    if name == "admin_users":
+        return list_users(chat) is not None
+    if name == "admin_backup":
+        return send_backup(chat) is not None
+    if name == "admin_ai_mode":
+        m = str(a.get("mode") or "").strip()
+        if m not in AI_MODES:
+            return False
+        ai_mode_set(m)
+        log("admin: ai mode -> %s (assistant)" % m)
+        send(chat, "✅ المساعد بقى: %s." % AI_MODE_LABEL[m], reply_markup=kb_with_nav([], "admin"))
+        return True
+    if name in ("admin_pause", "admin_resume"):
+        if confirm:
+            return ai_confirm(chat, {"name": name, "args": {}},
+                              "⏸ هوقف البوت مؤقتًا — كل الناس مش هتاخد رد غير رسالة قصيرة."
+                              if name == "admin_pause" else "▶️ هشغّل البوت تاني لكل الناس.")
+        if name == "admin_pause":
+            set_paused(True)
+            log("admin: paused (assistant)")
+            return admin_panel(chat) is not None
+        return resume_bot(chat) is not None
+    if name == "admin_set_feature":
+        fid = str(a.get("feature") or "").strip()
+        if fid not in [f[0] for f in FEATURES]:
+            return False
+        on = bool(a.get("on"))
+        if confirm:
+            return ai_confirm(chat, {"name": name, "args": {"feature": fid, "on": on}},
+                              "⚙️ هخلي «%s» %s لكل الناس." % (dict((f[0], f[1]) for f in FEATURES)[fid],
+                                                             "شغالة" if on else "مقفولة ومختفية"))
+        feature_set(fid, on)
+        log("admin: feature %s -> %s (assistant)" % (fid, "on" if on else "off"))
+        send(chat, "✅ «%s» بقت %s." % (dict((f[0], f[1]) for f in FEATURES)[fid],
+                                       "شغالة وظهرت للكل" if on else "مقفولة ومختفية عن الكل"))
+        return admin_panel(chat) is not None
+    if name == "admin_set_cap":
+        kind = str(a.get("kind") or "").strip()
+        if kind not in ("reminders", "watch"):
+            return False
+        try:
+            n2 = int(a.get("n"))
+        except Exception:
+            return False
+        if n2 <= 0:
+            return False
+        if confirm:
+            return ai_confirm(chat, {"name": name, "args": {"kind": kind, "n": n2}},
+                              "📏 هخلي حد %s لكل شخص %d." % ("التذكيرات" if kind == "reminders" else "المتابعات", n2))
+        set_cap(kind, n2)
+        send(chat, "✅ حد %s بقى %d." % ("التذكيرات" if kind == "reminders" else "المتابعات", n2))
+        return admin_panel(chat) is not None
+    if name == "admin_remove_user":
+        try:
+            uid2 = int(a.get("id"))
+        except Exception:
+            return False
+        if not db("SELECT 1 FROM users WHERE chat_id=? AND active=1", (uid2,), one=True):
+            return False
+        if confirm:
+            return ai_confirm(chat, {"name": name, "args": {"id": uid2}},
+                              "🚫 هشيل الشخص %d من البوت — بياناته تفضل مكانها." % uid2)
+        remove_user(uid2)
+        log("admin: removed user %s (assistant)" % uid2)
+        send(chat, "✅ شلت الشخص %d — بياناته لسه مكانها." % uid2)
+        return list_users(chat) is not None
+    return False
+
+
+def ai_do(chat, act, confirm=True):
     """Runs one action through the bot's own functions. True when it was handled."""
     if not isinstance(act, dict):
         return False
@@ -2542,6 +2768,82 @@ def ai_do(chat, act):
         add_expense(chat, {"amount": amount, "cat": cat,
                            "note": str(a.get("note") or "").strip()[:60]})
         return True
+    if name == "reminder_edit":
+        try:
+            rid = int(a.get("id"))
+        except Exception:
+            return False
+        row = db("SELECT text,due_at,repeat FROM reminders WHERE id=? AND chat_id=?", (rid, chat), one=True)
+        if not row:
+            return False
+        if not feature_on("reminders"):
+            send(chat, FEATURE_OFF)
+            return True
+        txt = clean_body(str(a.get("text") or "")).strip() or row[0]
+        when = str(a.get("when") or "").strip()
+        if when:
+            r = parse_reminder("فكرني " + when)
+            if r.get("error"):
+                return False
+            db("UPDATE reminders SET text=?, due_at=?, anchor=?, repeat=?, pending=0, done=0 "
+               "WHERE id=? AND chat_id=?", (txt, r["due"], r["due"], r.get("repeat") or row[2], rid, chat))
+            send(chat, "✅ تمام، بقت %s على «%s»." % (when_abs(r["due"]), txt),
+                 reply_markup=kb_with_nav([], "remhome"))
+        else:
+            db("UPDATE reminders SET text=? WHERE id=? AND chat_id=?", (txt, rid, chat))
+            send(chat, "✅ تمام، بقى «%s»." % txt, reply_markup=kb_with_nav([], "remhome"))
+        return True
+    if name == "expense_delete":
+        try:
+            rid = int(a.get("id"))
+        except Exception:
+            return False
+        row = db("SELECT amount,cat FROM expenses WHERE id=? AND chat_id=?", (rid, chat), one=True)
+        if not row:
+            return False
+        db("DELETE FROM expenses WHERE id=? AND chat_id=?", (rid, chat))
+        send(chat, "✅ مسحت مصروف %s جنيه — %s." % (ar_digits("%g" % row[0]), row[1]),
+             reply_markup=kb_with_nav([], "menu"))
+        return True
+    if name == "template_list":
+        if not feature_on("templates"):
+            send(chat, FEATURE_OFF)
+            return True
+        send(chat, "📋 عندك ٨ قوالب جاهزة: دوا كل يوم، فاتورة أول الشهر، موعد، إيجار الشقة، قسط، "
+                   "الإنترنت، مواصلات، المرتب — وكمان «➕ قالب جديد» بيسألك ٣ أسئلة ويعمله.",
+             reply_markup=kb_with_nav([[{"text": "📋 القوالب", "callback_data": "tpl"}]], "menu"))
+        return True
+    if name == "template_create":
+        nm = clean_body(str(a.get("name") or "")).strip()
+        rep_ = str(a.get("repeat") or "once").strip()
+        when = str(a.get("when") or "").strip()
+        if not nm or not when:
+            return False
+        if not feature_on("templates"):
+            send(chat, FEATURE_OFF)
+            return True
+        pre = {"daily": "فكرني كل يوم ", "weekly": "فكرني كل أسبوع ",
+               "monthly": "فكرني كل شهر "}.get(rep_, "فكرني ")
+        r = parse_reminder(pre + when)
+        if r.get("error"):
+            return False
+        save_reminder(chat, nm, r["due"], r.get("repeat") or (rep_ if rep_ != "once" else None))
+        return True
+    if name == "weekly_summary":
+        if not feature_on("weekly"):
+            send(chat, FEATURE_OFF)
+            return True
+        send(chat, weekly_text(chat), reply_markup=kb_with_nav([], "menu"))
+        return True
+    if name == "settings_read":
+        return show_settings(chat) is not None
+    if name == "capabilities":
+        return ai_capabilities(chat) is not None
+    if name.startswith("admin_"):
+        if not is_owner(chat):
+            send(chat, ADMIN_ONLY)
+            return True
+        return ai_admin(chat, name, a, confirm)
     if name == "expense_summary":
         send(chat, expenses_text(chat),
              reply_markup=kb_with_nav([[{"text": "🧾 آخر المصاريف", "callback_data": "explist"}]], "menu"))
@@ -2552,9 +2854,19 @@ def ai_do(chat, act):
     return False
 
 
+def ai_screen(chat):
+    if not ai_visible(chat):
+        return send(chat, FEATURE_OFF)
+    if not (AIMOD and AIMOD.available()):
+        return send(chat, AI_MISSING, reply_markup=kb_with_nav([], "menu"))
+    return send(chat, "🧠 المساعد\nاكتبلي أي حاجة بالعامية وأنا أفهمك وأعملها:\n"
+                      "«فكرني بكرة الصبح أدفع الكهربا»\n«صرفت ٨٠ أكل»\n«عندي إيه بكرة؟»",
+                reply_markup=kb_with_nav([], "menu"))
+
+
 def ai_turn(chat, text):
     """One exchange with the assistant. True when it answered, False to fall back."""
-    if not ai_enabled():
+    if not ai_enabled(chat):
         return False
     if ai_left(chat) <= 0:
         send(chat, "🧠 وصلت لحد رسايل المساعد النهاردة (%s). نكمل بكرة، أو من الأزرار 👇"
@@ -2567,19 +2879,31 @@ def ai_turn(chat, text):
                         turns[-AI_HIST_MAX:])
     except Exception as e:
         log("ai: failed %r" % e)
-        send(chat, AI_DOWN, reply_markup=kb_with_nav([], "menu"))
+        kv_set("aipending:%s" % chat, text)  # his message is never lost
+        kind = getattr(e, "kind", "") or ""
+        line = AI_RATE if kind == "rate" else (AI_BUSY if kind in ("busy", "timeout", "empty") else AI_DOWN)
+        send(chat, line, reply_markup=kb_with_nav(
+            [[{"text": "🔁 جرّب تاني", "callback_data": "airetry"}]], "menu"))
         return True
     kv_set("ain:%s" % chat, str(int(kv_get("ain:%s" % chat, "0") or 0) + 1))
+    kv_set("aipending:%s" % chat, "")
     data = ai_parse(raw)
     say = str(data.get("say") or "").strip()
     turns.append({"role": "model", "text": say or "تمام"})
     ai_hist_set(chat, turns)
-    if ai_do(chat, data.get("action")):
+    act = data.get("action") if isinstance(data.get("action"), dict) else None
+    aname = (act or {}).get("name")
+    handled = ai_do(chat, act)
+    quiet = ("capabilities", "settings_read", "weekly_summary", "template_list",
+             "admin_stats", "admin_users", "admin_backup")
+    if act and not handled:
+        send(chat, "مقدرتش أنفّذ ده. اتأكد من التفاصيل، أو جرّبه من الأزرار 👇",
+             reply_markup=kb_with_nav([], "menu"))
         return True
-    if say:
+    if say and aname not in quiet:
         send(chat, say[:3500], reply_markup=kb_with_nav([], "menu"))
         return True
-    return False
+    return handled or bool(say)
 
 
 # ---------------- bot profile (name / description / commands) ----------------
@@ -2596,6 +2920,7 @@ BOT_COMMANDS = [
     {"command": "watches", "description": "الصفحات اللي بتتابعها"},
     {"command": "summary", "description": "الملخص اليومي دلوقتي"},
     {"command": "settings", "description": "وقت الملخص اليومي"},
+    {"command": "ai", "description": "المساعد الذكي — اكتب أي حاجة"},
     {"command": "features", "description": "الخصائص وشرحها"},
     {"command": "admin", "description": "لوحة التحكم (للمالك)"},
     {"command": "users", "description": "المسموح لهم (للمالك)"},
@@ -2668,7 +2993,8 @@ def main():
     me = api("getMe", timeout=30)
     if me.get("ok"):
         log("bot started as @%s, data=%s, rss=%dKB" % (me["result"].get("username"), DATA, rss_kb()))
-        log("ai: %s" % (("ready model=%s" % AIMOD.model()) if ai_enabled() else "off (no key)"))
+        log("ai: %s" % (("ready model=%s mode=%s" % (AIMOD.model(), ai_mode()))
+                        if (AIMOD and AIMOD.available()) else "off (no key)"))
     else:
         log("getMe failed", me)
         if me.get("error_code") == 401:
