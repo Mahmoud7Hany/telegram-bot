@@ -18,8 +18,8 @@ import urllib.request
 KEY_VARS = ("AI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY")
 DEFAULT_MODEL = "gemini-3.6-flash"
 DEFAULT_BASE = "https://generativelanguage.googleapis.com/v1beta"
-TIMEOUT = 45
-ATTEMPTS = 3
+TIMEOUT = 30
+ATTEMPTS = 2
 
 
 class AIError(Exception):
