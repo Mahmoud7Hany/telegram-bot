@@ -2150,9 +2150,7 @@ def handle_cb(cq):
         if not txt:
             return edit(chat, mid, "مفيش رسالة محفوظة. اكتب تاني وأنا معاك.",
                         reply_markup=kb_with_nav([], "menu"))
-        if ai_turn(chat, txt):
-            return
-        return edit(chat, mid, AI_DOWN, reply_markup=kb_with_nav([], "menu"))
+        return ai_turn_async(chat, txt)
     if data0 in ("back", "menu") and (db("SELECT state FROM state WHERE chat_id=?", (chat,), one=True) or [""])[0].startswith("tplnew"):
         db("DELETE FROM state WHERE chat_id=?", (chat,))
     if data0 == "back":
@@ -2443,8 +2441,7 @@ def handle(u):
     if ai_enabled(chat):
         if ai_local(chat, text):
             return
-        if ai_turn(chat, text):
-            return
+        return ai_turn_async(chat, text)
     elif not ai_visible(chat):
         return send(chat, HELP_TEXT, reply_markup=kb_with_nav([], "menu"))
     else:
@@ -2918,7 +2915,8 @@ def ai_do(chat, act, confirm=True):
 
 
 AI_GREET = ("السلام عليكم", "سلام عليكم", "ازيك", "إزيك", "اخبارك", "أخبارك", "عامل ايه", "عامل إيه",
-            "صباح الخير", "مساء الخير", "هاي", "hello", "hi", "اهلا", "أهلا", "اهلا بيك")
+            "صباح الخير", "مساء الخير", "هاي", "hello", "hi", "اهلا", "أهلا", "اهلا بيك",
+            "هلا", "هلا بيك", "اهلين", "أهلين", "ايه الاخبار", "إيه الأخبار", "اخبارك ايه", "تمام")
 
 
 def ai_local(chat, text):
@@ -2941,11 +2939,38 @@ def ai_local(chat, text):
     if any(k in low for k in ("تقدر تعمل ايه", "تقدر تعمل إيه", "بتعرف تعمل ايه",
                               "بتعرف تعمل إيه", "امكانياتك", "إمكانياتك")):
         return ai_capabilities(chat) is not None
-    if low in AI_GREET or low.startswith(("صباح الخير", "مساء الخير", "السلام عليكم")):
+    if low in AI_GREET or low.startswith(("صباح الخير", "مساء الخير", "السلام عليكم", "هلا", "اهلا", "أهلا")):
         send(chat, "أهلاً يا حوده 👋 أنا معاك. تحب نعمل إيه؟",
              reply_markup=kb_with_nav([], "menu"))
         return True
     return False
+
+
+_ai_running = set()
+_ai_lock = threading.Lock()
+
+
+def ai_turn_async(chat, text):
+    """Runs the model call off the polling thread so a slow free-tier reply never freezes the bot."""
+    with _ai_lock:
+        if chat in _ai_running:
+            send(chat, "استنى شوية، لسه برد على اللي قبله 👇", reply_markup=kb_with_nav([], "menu"))
+            return True
+        _ai_running.add(chat)
+
+    def run():
+        try:
+            if not ai_turn(chat, text):
+                send(chat, HELP_TEXT, reply_markup=kb_with_nav([], "menu"))
+        except Exception as e:
+            log("ai: thread failed %r" % e)
+            send(chat, AI_DOWN, reply_markup=kb_with_nav([], "menu"))
+        finally:
+            with _ai_lock:
+                _ai_running.discard(chat)
+
+    threading.Thread(target=run, daemon=True).start()
+    return True
 
 
 def ai_screen(chat):
