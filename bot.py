@@ -754,7 +754,7 @@ FEATURES = [
     ("photo", "صورة على التذكير", True,
      "بترفق صورة أو فاتورة مع التذكير، وبتوصلك مع التذكير وقت ما يفكرك، وتقدر تشيلها أو تبدّلها من شاشته.", "all"),
     ("expenses", "المصاريف", True,
-     "قول «صرفت ٥٠ جنيه بنزين» وأنا أسجلها وأوريك مصاريف الشهر وتقسيمها، وبتوصلك مرة كل شهر.", "all"),
+     "قول «صرفت ٥٠ جنيه أكل» وأنا أسجلها وأوريك مصاريف الشهر وتقسيمها، وبتوصلك مرة كل شهر.", "all"),
     ("weekly", "الملخص الأسبوعي", True,
      "رسالة كل أسبوع فيها اللي جاي من تذكيرات وأي تغييرات في الصفحات اللي بتتابعها. تظبط يومها ووقتها.", "all"),
     ("templates", "قوالب جاهزة", True,
@@ -1559,7 +1559,7 @@ def expenses_text(chat, now=None):
         for cat, s, n in rows_:
             lines.append("• %s — %s جنيه (%d)" % (cat, ar_digits("%g" % s), n))
     else:
-        lines.append("• لسه مفيش مصاريف الشهر ده. قول «صرفت ٥٠ جنيه بنزين».")
+        lines.append("• لسه مفيش مصاريف الشهر ده. قول «صرفت ٥٠ جنيه أكل» أو «٣٠ مواصلات».")
     return "\n".join(lines)
 
 
@@ -1942,7 +1942,7 @@ def handle_cb(cq):
                                               [{"text": "📅 موعد", "callback_data": "tpls:appt"}]], "menu"))
     if data0 == "tpls":
         db("INSERT OR REPLACE INTO state(chat_id,state) VALUES(?,?)", (chat, "tplname:" + arg))
-        return edit(chat, mid, "اسمه إيه؟ (مثال: %s)" % {"drug": "الضغط", "bill": "الكهربا", "appt": "الدكتور"}.get(arg, "حاجة"),
+        return edit(chat, mid, "اسمه إيه؟ (مثال: %s)" % {"drug": "الضغط", "bill": "أكل", "appt": "الدكتور"}.get(arg, "حاجة"),
                     reply_markup=kb_with_nav([], "menu"))
     if data0 == "wset":
         db("INSERT OR REPLACE INTO state(chat_id,state) VALUES(?,?)", (chat, "wset"))
