@@ -75,11 +75,32 @@ def cairo_to_utc(y, mo, d, h, mi):
     return base - 2 * 3600
 
 
+def ar_digits(s):
+    return "".join(_AR_DIGITS[int(c)] if c.isdigit() else c for c in str(s))
+
+
 def clock(utc_ts):
-    """12-hour clock, e.g. 5:00 م"""
+    """12-hour clock in Arabic-Indic digits, e.g. ٥:٠٠ م"""
     _, _, _, h, mi = cairo_parts(utc_ts)
     h12 = 12 if h % 12 == 0 else h % 12
-    return "%d:%02d %s" % (h12, mi, "ص" if h < 12 else "م")
+    return ar_digits("%d:%02d %s" % (h12, mi, "ص" if h < 12 else "م"))
+
+
+AR_MONTHS = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
+             "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"]
+AR_WEEKDAYS = ["الاتنين", "الثلاثاء", "الأربع", "الخميس", "الجمعة", "السبت", "الأحد"]
+
+
+def full_date(utc_ts):
+    """الجمعة ١ يناير — a date you can check at a glance."""
+    y, mo, d, _, _ = cairo_parts(utc_ts)
+    wd = dt.date(y, mo, d).weekday()
+    return "%s %s %s" % (AR_WEEKDAYS[wd], ar_digits(d), AR_MONTHS[mo - 1])
+
+
+def when_abs(utc_ts, now=None):
+    """Full date + time, echoed on every confirmation: الجمعة ١ يناير الساعة ١٠:٠٠ ص"""
+    return "%s الساعة %s" % (full_date(utc_ts), clock(utc_ts))
 
 
 def show_cairo(utc_ts):
@@ -108,6 +129,167 @@ def next_daily(utc_ts):
     y, mo, d, h, mi = cairo_parts(utc_ts)
     return cairo_to_utc(y, mo, d + 1, h, mi)
 
+def _ym_add(y, mo, k):
+    total = y * 12 + (mo - 1) + k
+    return total // 12, total % 12 + 1
+
+
+def _add_days_cairo(ts, n):
+    y, mo, d, h, mi = cairo_parts(ts)
+    return cairo_to_utc(y, mo, d + n, h, mi)
+
+
+def rule_next(anchor, rule, after):
+    """Next fire of a repeating rule, always computed from the series anchor so a
+    restart, a late run or a snooze never shifts the schedule."""
+    if not rule or not anchor:
+        return None
+    y, mo, d, h, mi = cairo_parts(anchor)
+    if rule == "daily":
+        k = 1
+        while k < 400:
+            cand = cairo_to_utc(y, mo, d + k, h, mi)
+            if cand > after:
+                return cand
+            k += 1
+        return None
+    if rule == "every2":
+        k = 2
+        while k < 800:
+            cand = cairo_to_utc(y, mo, d + k, h, mi)
+            if cand > after:
+                return cand
+            k += 2
+        return None
+    if rule == "biweekly":
+        k = 14
+        while k < 4000:
+            cand = cairo_to_utc(y, mo, d + k, h, mi)
+            if cand > after:
+                return cand
+            k += 14
+        return None
+    if rule.startswith("weekly"):
+        k = 7
+        while k < 4000:
+            cand = cairo_to_utc(y, mo, d + k, h, mi)
+            if cand > after:
+                return cand
+            k += 7
+        return None
+    if rule.startswith("monthly"):
+        try:
+            day = int(rule.split(":")[1])
+        except Exception:
+            day = 1
+        k = 1
+        while k < 400:
+            yy, mm = _ym_add(y, mo, k)
+            cand = cairo_to_utc(yy, mm, day, h, mi)
+            if cand > after:
+                return cand
+            k += 1
+        return None
+    return None
+
+
+def align_weekday(ts, target, now):
+    for _ in range(9):
+        y, mo, d, _, _ = cairo_parts(ts)
+        if dt.date(y, mo, d).weekday() == target and ts > now:
+            return ts
+        ts = _add_days_cairo(ts, 1)
+    return ts
+
+
+def align_monthday(ts, day, now):
+    y, mo, d, h, mi = cairo_parts(ts)
+    cand = cairo_to_utc(y, mo, day, h, mi)
+    if cand <= now:
+        yy, mm = _ym_add(y, mo, 1)
+        cand = cairo_to_utc(yy, mm, day, h, mi)
+    return cand
+
+
+def repeat_label(rep):
+    if not rep:
+        return "مرة واحدة"
+    if rep == "daily":
+        return "كل يوم"
+    if rep.startswith("weekly"):
+        names = ["الاتنين", "الثلاثاء", "الأربع", "الخميس", "الجمعة", "السبت", "الأحد"]
+        try:
+            return "كل أسبوع (%s)" % names[int(rep.split(":")[1])]
+        except Exception:
+            return "كل أسبوع"
+    if rep.startswith("monthly"):
+        try:
+            d = int(rep.split(":")[1])
+        except Exception:
+            d = 1
+        return "أول كل شهر" if d == 1 else "كل شهر يوم %d" % d
+    return "متكرر"
+
+
+
+
+# ---------------- Egyptian colloquial lexicon (data file, not code) ----------------
+LEXICON_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lexicon_eg.json")
+FALLBACK_LEXICON = {
+    "numbers": {"نص": 0.5, "ربع": 0.25, "كام": 15, "شوية": 15},
+    "units": {"دقيقة": 60, "دقايق": 60, "ساعة": 3600, "يوم": 86400},
+    "times_of_day": {"الصبح": 9, "الضهر": 14, "العصر": 17, "بالليل": 21, "الفجر": 5},
+    "day_offsets": {"النهاردة": 0, "بكرة": 1, "بعد بكرة": 2},
+    "weekdays": {"السبت": 5, "الاحد": 6, "الاتنين": 0, "الثلاثاء": 1, "الاربع": 2, "الخميس": 3, "الجمعة": 4},
+    "recurrence": {"كل يوم": "daily", "كل اسبوع": "weekly", "كل شهر": "monthly:1"},
+    "verbs_remind": ["فكرني", "ذكرني", "نبهني"],
+    "verbs_watch": ["تابع", "راقب"],
+    "verbs_manage": ["وريني", "الغي", "امسح"],
+    "verbs_manage_delete": ["الغي", "امسح", "شيل"],
+    "fillers": ["يا", "من فضلك", "بقى"],
+}
+_AR_MAP = {"أ": "ا", "إ": "ا", "آ": "ا", "ى": "ي", "ة": "ه", "ؤ": "و", "ئ": "ي"}
+_AR_DIGITS = "٠١٢٣٤٥٦٧٨٩"
+
+
+def normalize_eg(s):
+    """One normalisation for every match: diacritics and tatweel out, letter
+    variants unified, Arabic-Indic digits to Western, repeated letters collapsed."""
+    s = (s or "").lower()
+    s = re.sub("[\u064b-\u0652\u0670\u0640]", "", s)
+    s = "".join(_AR_MAP.get(c, c) for c in s)
+    s = "".join(str(_AR_DIGITS.index(c)) if c in _AR_DIGITS else c for c in s)
+    s = re.sub(r"(.)\1{2,}", r"\1\1", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _norm_lex(raw):
+    out = {}
+    for k, v in raw.items():
+        if k.startswith("_"):
+            continue
+        if isinstance(v, dict):
+            out[k] = {normalize_eg(kk): vv for kk, vv in v.items()}
+        elif isinstance(v, list):
+            out[k] = [normalize_eg(x) for x in v]
+        else:
+            out[k] = v
+    return out
+
+
+def load_lexicon():
+    try:
+        with open(LEXICON_PATH, encoding="utf-8") as f:
+            raw = json.load(f)
+        log("lexicon: loaded %s" % LEXICON_PATH)
+    except Exception as e:
+        log("lexicon: built-in fallback (%r)" % (e,))
+        raw = FALLBACK_LEXICON
+    return _norm_lex(raw)
+
+
+LEX = load_lexicon()
+
 
 # ---------------- reminder parser (Arabic/English) ----------------
 _AR = "٠١٢٣٤٥٦٧٨٩"
@@ -126,93 +308,294 @@ def _norm(s):
     return s.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا").replace("ى", "ي").replace("ة", "ه").lower()
 
 
+def _alt(words):
+    ws = [w for w in words if w]
+    if not ws:
+        return r"(?!x)x"
+    return "|".join(re.escape(w) for w in sorted(ws, key=len, reverse=True))
+
+
+def _wd_alt(wd):
+    """Weekday names with or without the definite article: الجمعه / جمعه."""
+    names = []
+    for k in wd:
+        names.append(k)
+        if k.startswith("ال") and len(k) > 3:
+            names.append(k[2:])
+    return "|".join(re.escape(n) for n in sorted(set(names), key=len, reverse=True))
+
+
+def _wd_lookup(wd, token):
+    if token in wd:
+        return wd[token]
+    return wd.get("ال" + token, 0)
+
+
+def _boundary(word):
+    return r"(?<![^\s،,.!?])" + re.escape(word) + r"(?![^\s،,.!?])"
+
+
+def _num_value(tok):
+    if not tok:
+        return None
+    if re.fullmatch(r"\d+", tok):
+        return int(tok)
+    return LEX.get("numbers", {}).get(tok)
+
+
+def _duration(t):
+    """(seconds, match) for a relative duration, or None."""
+    specials = [
+        (r"ساعه\s*ونص|ساعه\s*و\s*نص", 5400),
+        (r"نص\s*ساعه|نصف\s*ساعه", 1800),
+        (r"ربع\s*ساعه", 900),
+        (r"تلت\s*ساعه", 1200),
+        (r"ساعتين", 7200),
+        (r"دقيقتين", 120),
+        (r"يومين", 172800),
+        (r"بعد\s*شويه|بعد\s*شوي|كمان\s*شويه", 1800),
+    ]
+    for pat, sec in specials:
+        m = re.search(pat, t)
+        if m:
+            return sec, m
+    units = LEX.get("units") or {}
+    if not units:
+        return None
+    unit_re = _alt(units)
+    num_re = _alt(LEX.get("numbers") or {})
+    m = re.search(r"(\d+|" + num_re + r")\s*(" + unit_re + r")", t)
+    if m:
+        n = _num_value(m.group(1))
+        if n:
+            return int(round(n * units[m.group(2)])), m
+    m = re.search(r"(?<![^\s،,.!?])(" + unit_re + r")(?![^\s،,.!?])", t)
+    if m and units[m.group(1)] < 86400:
+        return units[m.group(1)], m
+    return None
+
+
+def _period_hour(h, val):
+    if val >= 12 and h < 12:
+        h += 12
+    elif val < 12 and h == 12:
+        h = 0
+    return h
+
+
+def detect_intent(text):
+    t = normalize_eg(text)
+    for verb in LEX.get("verbs_watch", []):
+        if verb and verb in t:
+            return "watch"
+    for verb in LEX.get("verbs_manage", []):
+        if verb and verb in t:
+            return "manage"
+    for verb in LEX.get("verbs_remind", []):
+        if verb and verb in t:
+            return "remind"
+    return None
+
+
+def wants_delete(text):
+    t = normalize_eg(text)
+    return any(v and v in t for v in LEX.get("verbs_manage_delete", []))
+
+
 def parse_reminder(text, now=None):
+    """Read a reminder the way people talk. Returns {due, text, repeat, intent} or
+    {error: "no_time", text, intent} so the caller asks for the time with buttons
+    instead of printing a format example."""
     now = time.time() if now is None else now
-    t = _norm(text)
-    cuts = []
+    t = normalize_eg(text or "")
+    intent = detect_intent(t)
+    buf = list(t)
 
     def cut(m):
-        cuts.append((m.start(), m.end()))
+        if not m:
+            return
+        for i in range(m.start(), min(m.end(), len(buf))):
+            buf[i] = " "
+
+    def work():
+        return "".join(buf)
+
+    def find(pat):
+        return re.search(pat, work())
+
+    drop = list(LEX.get("fillers", [])) + list(LEX.get("verbs_remind", []))
+    drop_set = set(drop)
 
     def text_of():
-        out, pos = "", 0
-        for a, b in sorted(cuts):
-            if a > pos:
-                out += text[pos:a]
-            pos = max(pos, b)
-        out += text[pos:]
-        out = "".join(c for c in out if c not in TASHKEEL)
-        out = re.sub(r"\s+", " ", out).strip(" \t,،:.-")
-        out = re.sub(r"^(ان|اني|اللي|عشان|ل)\s+", "", out).strip()
-        return out or "تذكير"
+        raw = work()
+        raw = re.sub(r"(?<![^\s])يا\s+\S+", " ", raw)
+        raw = re.sub(r"(?<![^\s])(من\s+فضلك|لو\s+سمحت|معلش)(?![^\s])", " ", raw)
+        for phrase in sorted(drop, key=len, reverse=True):
+            if " " in phrase:
+                raw = re.sub(r"(?<![^\s])" + re.escape(phrase) + r"(?![^\s])", " ", raw)
+        words = [w for w in raw.split() if w not in drop_set]
+        return " ".join(words).strip(" ,،:.-«»") or "تذكير"
 
-    m = re.match(r"^\s*(/remind\s*)?(فكرني|ذكرني|remind me)\s*", t)
-    if m:
-        cut(m)
+    cut(re.match(r"^\s*(/remind\s*)?(فكرني|فكرنى|ذكرني|نبهني|بلغني|قولي|remind me)\s*", t))
+
     repeat = None
-    m = re.search(r"(كل يوم|يوميا)", t)
-    if m:
-        repeat = "daily"
+    wd = LEX.get("weekdays") or {}
+    if wd:
+        m = find(r"كل\s+(?:يوم\s+)?(" + _wd_alt(wd) + r")")
+        if m:
+            repeat = "weekly:%d" % _wd_lookup(wd, m.group(1))
+            cut(m)
+    for phrase, rule in sorted((LEX.get("recurrence") or {}).items(), key=lambda kv: -len(kv[0])):
+        if phrase and phrase in work():
+            cut(find(re.escape(phrase)))
+            repeat = rule
+            break
+    if repeat == "keep":
+        repeat = None
+
+    d = _duration(work())
+    if d:
+        sec, m = d
+        pre = re.search(r"(بعد|كمان|بعدين|خلال|في)\s*$", work()[:m.start()])
+        if pre:
+            cut(pre)
         cut(m)
-    m = re.search(r"بعد\s+(نص ساعه|نصف ساعه|ربع ساعه|ساعتين|دقيقتين|يومين|(\d+)\s*(دقيقه|دقايق|ساعه|ساعات|يوم|ايام)|(ساعه|دقيقه|يوم))", t)
+        return {"due": now + sec, "text": text_of(), "intent": intent,
+                "repeat": repeat if (repeat and sec >= 86400) else None}
+
+    m = find(r"(دلوقتي|حالاً|حالا|علي طول)")
     if m:
-        w = m.group(1)
-        if re.search("نص|نصف", w):
-            sec = 1800
-        elif "ربع" in w:
-            sec = 900
-        elif w == "ساعتين":
-            sec = 7200
-        elif w == "دقيقتين":
-            sec = 120
-        elif w == "يومين":
-            sec = 172800
-        else:
-            n = int(m.group(2)) if m.group(2) else 1
-            u = m.group(3) or m.group(4)
-            sec = n * (60 if re.search("دقيق|دقايق", u) else 3600 if "ساع" in u else 86400)
         cut(m)
-        return {"due": now + sec, "text": text_of(), "repeat": None if sec < 86400 else repeat}
+        return {"due": now + 60, "text": text_of(), "repeat": repeat, "intent": intent}
+
     day_off = None
-    m = re.search(r"(بعد بكره|بكره|غدا|النهارده|انهارده|اليوم)", t)
+    offs = LEX.get("day_offsets") or {}
+    for phrase, off in sorted(offs.items(), key=lambda kv: -len(kv[0])):
+        m = find(r"(?<![^\s،,.!?])" + re.escape(phrase) + r"(?![^\s،,.!?])")
+        if m:
+            day_off = off
+            cut(m)
+            break
+
+    wd_target = None
+    if wd:
+        m = find(r"(?<![^\s،,.!?])(" + _wd_alt(wd) + r")(?![^\s،,.!?])")
+        if m:
+            wd_target = _wd_lookup(wd, m.group(1))
+            cut(m)
+            pre = re.search(r"(يوم|كل)\s*$", work()[:m.start()])
+            if pre:
+                cut(pre)
+
+    next_week = next_month = first_of = last_of = False
+    for phrase, flag in (("الاسبوع الجاي", "w"), ("الاسبوع القادم", "w"),
+                         ("الشهر الجاي", "m"), ("الشهر القادم", "m")):
+        m = find(re.escape(phrase))
+        if m:
+            if flag == "w":
+                next_week = True
+            else:
+                next_month = True
+            cut(m)
+    for phrase in ("اول الشهر", "اول كل شهر"):
+        m = find(re.escape(phrase))
+        if m:
+            first_of = True
+            cut(m)
+    for phrase in ("اخر الشهر", "اخر يوم في الشهر"):
+        m = find(re.escape(phrase))
+        if m:
+            last_of = True
+            cut(m)
+
+    h = mi = None
+    m = find(r"(\d{1,2})\s*[:.]\s*(\d{2})")
     if m:
-        day_off = 2 if "بعد بكر" in m.group(1) else 1 if re.search("بكر|غدا", m.group(1)) else 0
+        h, mi = int(m.group(1)), int(m.group(2))
         cut(m)
-    m = re.search(r"(?:الساعه|ساعه|at)\s*(\d{1,2})(?::(\d{2}))?\s*" + PERIOD + r"?|(\d{1,2}):(\d{2})\s*" + PERIOD + r"?|(\d{1,2})\s*" + PERIOD, t)
-    if not m:
-        return {"error": HELP_TIME}
-    cut(m)
-    h = int(m.group(1) or m.group(4) or m.group(7))
-    mi = int(m.group(2) or m.group(5) or 0)
-    period = m.group(3) or m.group(6) or m.group(8)
-    if h > 23 or mi > 59:
-        return {"error": "الوقت غلط."}
-    y, mo, d, _, _ = cairo_parts(now)
-
-    def cand(hh, off):
-        return cairo_to_utc(y, mo, d + off, hh, mi)
-
-    if period or h >= 13 or h == 0:
-        if period and h <= 12:
-            if period in PM and h < 12:
+    if h is None:
+        m = find(r"(\d{1,2})\s*(am|pm|ص|م)(?![a-zا-ي])")
+        if m:
+            h = int(m.group(1))
+            if m.group(2) in ("pm", "م") and h < 12:
                 h += 12
-            elif period == "الظهر" and h < 6:
-                h += 12
-            elif period in AM and h == 12:
+            if m.group(2) in ("am", "ص") and h == 12:
                 h = 0
-        if day_off is not None:
-            due = cand(h, day_off)
-        else:
-            due = cand(h, 0)
-            if due <= now:
-                due = cand(h, 1)
+            cut(m)
+    tod = {k: v for k, v in (LEX.get("times_of_day") or {}).items() if isinstance(v, int)}
+    if h is None and tod:
+        for name, val in sorted(tod.items(), key=lambda kv: -len(kv[0])):
+            m = find(r"(\d{1,2})\s*" + re.escape(name))
+            if m:
+                h = _period_hour(int(m.group(1)), val)
+                cut(m)
+                break
+    if h is None and tod:
+        for name, val in sorted(tod.items(), key=lambda kv: -len(kv[0])):
+            m = find(r"(?<![^\s،,.!?])" + re.escape(name) + r"(?![^\s،,.!?])")
+            if m:
+                h = val
+                cut(m)
+                break
+    if h is None:
+        m = find(r"الساعه\s*(\d{1,2})")
+        if m:
+            h = int(m.group(1))
+            cut(m)
+    if h is not None:
+        cut(find(r"(?<![^\s،,.!?])الساعه(?![^\s،,.!?])"))
+        for name in sorted(tod, key=len, reverse=True):
+            m = find(r"(?<![^\s،,.!?])" + re.escape(name) + r"(?![^\s،,.!?])")
+            if m:
+                cut(m)
+
+    if h is None and not (day_off is not None or wd_target is not None or first_of
+                          or last_of or next_week or next_month):
+        return {"error": "no_time", "text": text_of(), "intent": intent}
+
+    y, mo, dd, _, _ = cairo_parts(now)
+    if h is None:
+        h = 9
+    mi = mi or 0
+    if mi > 59 or h > 23:
+        return {"error": "no_time", "text": text_of(), "intent": intent}
+
+    if wd_target is not None:
+        base = dt.date(y, mo, dd)
+        delta = (wd_target - base.weekday()) % 7
+        due = cairo_to_utc(y, mo, dd + delta, h, mi)
+        if due <= now:
+            due = cairo_to_utc(y, mo, dd + delta + 7, h, mi)
+    elif first_of:
+        due = cairo_to_utc(y, mo, 1, h, mi)
+        if due <= now:
+            yy, mm = _ym_add(y, mo, 1)
+            due = cairo_to_utc(yy, mm, 1, h, mi)
+    elif last_of:
+        yy, mm = _ym_add(y, mo, 1)
+        due = cairo_to_utc(yy, mm, 1, h, mi) - 86400
     elif day_off is not None:
-        hh = 12 if h == 12 else h + 12 if h <= 6 else h
-        due = cand(hh, day_off)
+        due = cairo_to_utc(y, mo, dd + day_off, h, mi)
     else:
-        opts = [cand(hh, off) for off in (0, 1) for hh in ([0, 12] if h == 12 else [h, h + 12])]
-        due = min(x for x in opts if x > now)
-    return {"due": due, "text": text_of(), "repeat": repeat}
+        due = cairo_to_utc(y, mo, dd, h, mi)
+        if due <= now:
+            due = cairo_to_utc(y, mo, dd + 1, h, mi)
+    if next_week:
+        due = _add_days_cairo(due, 7)
+    if next_month:
+        yy, mm = _ym_add(*cairo_parts(due)[:2], 1)
+        due = cairo_to_utc(yy, mm, cairo_parts(due)[2], h, mi)
+
+    if repeat == "weekly":
+        repeat = "weekly:auto"
+    if repeat == "weekly:auto":
+        yy2, mm2, dd2, _, _ = cairo_parts(due)
+        repeat = "weekly:%d" % dt.date(yy2, mm2, dd2).weekday()
+    if repeat and repeat.startswith("weekly"):
+        due = align_weekday(due, int(repeat.split(":")[1]), now)
+    elif repeat and repeat.startswith("monthly"):
+        due = align_monthday(due, int(repeat.split(":")[1]), now)
+    return {"due": due, "text": text_of(), "repeat": repeat, "intent": intent}
 
 
 # ---------------- storage ----------------
@@ -235,6 +618,13 @@ with _db:
       added_by INTEGER, added_at REAL, active INTEGER NOT NULL DEFAULT 1);
     CREATE TABLE IF NOT EXISTS settings (chat_id INTEGER PRIMARY KEY, daily_time INTEGER);
     """)
+
+# columns added after the first release (recurrence); safe on an existing database
+_cols = [r[1] for r in _db.execute("PRAGMA table_info(reminders)").fetchall()]
+for _c, _t in (("anchor", "REAL"), ("pending", "REAL")):
+    if _c not in _cols:
+        _db.execute("ALTER TABLE reminders ADD COLUMN %s %s" % (_c, _t))
+_db.execute("UPDATE reminders SET anchor=due_at WHERE anchor IS NULL")
 
 
 def db(sql, args=(), one=False, many=False):
@@ -412,8 +802,12 @@ def api(method, payload=None, timeout=70):
 
 
 def send(chat, text, **extra):
+    """Central rule: every reply ends with a compact button row. A reply that brings
+    its own keyboard keeps it; the home row is only added when nothing is passed."""
     p = {"chat_id": chat, "text": text[:4000], "disable_web_page_preview": True}
     p.update(extra)
+    if not p.get("reply_markup"):
+        p["reply_markup"] = {"inline_keyboard": [[{"text": "🏠 الرئيسية", "callback_data": "menu"}]]}
     return api("sendMessage", p, timeout=30)
 
 
@@ -538,25 +932,28 @@ def reminder_loop():
     while True:
         try:
             now = time.time()
-            rows = db("SELECT id,chat_id,text,due_at,repeat FROM reminders WHERE done=0 AND due_at<=? ORDER BY due_at LIMIT 30",
+            rows = db("SELECT id,chat_id,text,due_at,repeat,anchor FROM reminders "
+                      "WHERE done=0 AND due_at>0 AND due_at<=? ORDER BY due_at LIMIT 30",
                       (now,), many=True)
-            for rid, chat, text, due, rep in rows:
+            for rid, chat, text, due, rep, anchor in rows:
                 late = now - due > 300
                 msg = "⏰ " + text + ("\n(كان معاده %s)" % clock(due) if late else "")
-                r = send(chat, msg)
+                kb = {"inline_keyboard": [[
+                    {"text": "✅ تم", "callback_data": "rdone:%d" % rid},
+                    {"text": "⏰ فكرني تاني", "callback_data": "rsnz:%d" % rid},
+                ], nav("menu")]}
+                r = send(chat, msg, reply_markup=kb)
                 if not r.get("ok") and r.get("error_code") not in (400, 403):
                     break
                 event(chat, "reminder", text)
-                if rep == "daily":
-                    n = next_daily(due)
-                    while n <= now:
-                        n = next_daily(n)
-                    db("UPDATE reminders SET due_at=? WHERE id=?", (n, rid))
+                if rep:
+                    nxt = rule_next(anchor or due, rep, now)
+                    db("UPDATE reminders SET pending=?, due_at=?, done=0 WHERE id=?", (due, nxt or 0, rid))
                 else:
-                    db("UPDATE reminders SET done=1 WHERE id=?", (rid,))
+                    db("UPDATE reminders SET pending=?, due_at=0, done=1 WHERE id=?", (due, rid))
         except Exception as e:
             log("reminder loop error", repr(e))
-        time.sleep(15)
+        time.sleep(int(os.environ.get("REMINDER_TICK") or 15))
 
 
 def day_bounds(now=None):
@@ -616,25 +1013,30 @@ def summary_loop():
 
 # ---------------- menus + handlers ----------------
 MENU_TEXT = "أهلاً يا حوده 👋\nاختار:"
-MENU_KB = {"inline_keyboard": [
-    [{"text": "➕ تذكير جديد", "callback_data": "rem"}, {"text": "⏰ تذكيراتي", "callback_data": "rl"}],
-    [{"text": "👀 متابعة صفحة", "callback_data": "watch"}, {"text": "📊 الملخص اليومي", "callback_data": "sum"}],
-    [{"text": "⚙️ الإعدادات", "callback_data": "set"}],
-]}
-SET_KB = {"inline_keyboard": [
-    [{"text": "🕘 وقت الملخص اليومي", "callback_data": "sumtime"}],
-    [{"text": "👀 الصفحات اللي بتتابعها", "callback_data": "wl"}],
-    [{"text": "⏰ تذكيراتي", "callback_data": "rl"}],
-    [{"text": "⬅️ رجوع", "callback_data": "menu"}],
-]}
+HOME_FEATURES = [
+    [{"text": "⏰ التذكيرات", "callback_data": "remhome"}, {"text": "👀 المتابعات", "callback_data": "watchhome"}],
+    [{"text": "📊 الملخص اليومي", "callback_data": "sum"}, {"text": "⚙️ الإعدادات", "callback_data": "set"}],
+    [{"text": "📖 الخصائص", "callback_data": "help"}],
+]
+
+
+def nav(back="menu"):
+    """The same bottom row on every screen: home first, back second."""
+    return [{"text": "🏠 الرئيسية", "callback_data": "menu"},
+            {"text": "⬅️ رجوع", "callback_data": back}]
+
+
+def kb_with_nav(rows, back="menu"):
+    out = [row[:] for row in rows]
+    out.append(nav(back))
+    return {"inline_keyboard": out}
 BACK = {"inline_keyboard": [[{"text": "⬅️ رجوع", "callback_data": "menu"}]]}
 HELP_TEXT = ("قول: «فكرني بكرة ٥ العصر أروح الجيم».\n"
              "أو ابعت لينك صفحة وأنا أتابع سعرها أو كلمة فيها.")
 
 
 def show_menu(chat):
-    kb = [row[:] for row in MENU_KB["inline_keyboard"]]
-    kb.append([{"text": "📖 الخصائص", "callback_data": "help"}])
+    kb = [row[:] for row in HOME_FEATURES]
     if is_owner(chat):
         kb.append([{"text": "🛠 لوحة التحكم", "callback_data": "admin"}])
     return send(chat, MENU_TEXT, reply_markup={"inline_keyboard": kb})
@@ -650,15 +1052,18 @@ TRANSFER_TEXT = ("🔑 نقل ملكية البوت\n\n"
     "⚠️ الشاشة دي دليل بس، مفيش حاجة بتتنقل من هنا.\n"
     "ℹ️ مالك البوت الداخلي (اللي بيفتح لوحة التحكم دي) حاجة تانية خالص، وده بيفضل معاك دلوقتي.")
 
-TRANSFER_KB = {"inline_keyboard": [[{"text": "⬅️ رجوع", "callback_data": "admin"}]]}
+TRANSFER_KB = {"inline_keyboard": [nav("admin")]}
 
 
 def admin_panel(chat, message_id=None):
     rows = [[{"text": "%s %s" % ("🟢" if feature_on(fid) else "🔴", label), "callback_data": "ft:" + fid}]
             for fid, label, _d, _x, _p in FEATURES]
-    rows.append([{"text": "🔑 نقل الملكية", "callback_data": "tr"}])
-    rows.append([{"text": "⬅️ رجوع", "callback_data": "menu"}])
-    txt = "🛠 لوحة التحكم\nدوس على أي خاصية تشغيل أو إيقاف. التغيير بيسري على الكل فورًا."
+    rows.append([{"text": "👥 المسموح لهم", "callback_data": "users"},
+                 {"text": "🔑 نقل الملكية", "callback_data": "tr"}])
+    rows.append(nav("menu"))
+    txt = ("🛠 لوحة التحكم — أدوات المالك\n"
+           "دوس على أي خاصية تشغيل أو إيقاف. التغيير بيسري على الكل فورًا.\n"
+           "الجزء ده بتاعك انت بس، مش من خصائص البوت.")
     if message_id:
         return edit(chat, message_id, txt, reply_markup={"inline_keyboard": rows})
     return send(chat, txt, reply_markup={"inline_keyboard": rows})
@@ -683,27 +1088,102 @@ def features_text(chat):
     return "".join(out)
 
 
-def empty_view(chat, line, add_label, add_cb):
+def empty_view(chat, line, add_label, add_cb, back="menu"):
     """Shared empty state: one line, the button that starts this feature's own add
-    flow, and back. Every list uses it, so a new feature gets it for free."""
-    return send(chat, line, reply_markup={"inline_keyboard": [
-        [{"text": add_label, "callback_data": add_cb}],
-        [{"text": "⬅️ رجوع", "callback_data": "menu"}],
-    ]})
+    flow, and the standard bottom row. Every list uses it, so a new feature gets it."""
+    return send(chat, line, reply_markup=kb_with_nav([[{"text": add_label, "callback_data": add_cb}]], back))
 
 
 def show_features(chat):
-    return send(chat, features_text(chat), reply_markup=BACK)
+    return send(chat, features_text(chat), reply_markup=kb_with_nav([], "menu"))
+
+
+def reminders_home(chat):
+    n = db("SELECT COUNT(*) FROM reminders WHERE chat_id=? AND done=0", (chat,), one=True)[0]
+    if n == 1:
+        line = "عندك تذكير واحد."
+    elif n:
+        line = "عندك %d تذكيرات." % n
+    else:
+        line = "مفيش تذكيرات لسه."
+    if n:
+        row = db("SELECT due_at FROM reminders WHERE chat_id=? AND done=0 AND due_at>0 ORDER BY due_at LIMIT 1",
+                 (chat,), one=True)
+        if row:
+            line += " أقربهم %s." % when_phrase(row[0])
+    return send(chat, "⏰ التذكيرات\n" + line, reply_markup=kb_with_nav([
+        [{"text": "➕ تذكير جديد", "callback_data": "rem"},
+         {"text": "📋 كل التذكيرات", "callback_data": "rl"}],
+    ], "menu"))
+
+
+def watches_home(chat):
+    n = db("SELECT COUNT(*) FROM watchers WHERE chat_id=? AND active=1", (chat,), one=True)[0]
+    if n == 1:
+        line = "بتتابع صفحة واحدة."
+    elif n:
+        line = "بتتابع %d صفحات." % n
+    else:
+        line = "مفيش صفحات بتتابعها لسه."
+    return send(chat, "👀 المتابعات\n" + line, reply_markup=kb_with_nav([
+        [{"text": "➕ متابعة صفحة", "callback_data": "watch"},
+         {"text": "📋 الصفحات", "callback_data": "wl"}],
+    ], "menu"))
+
+
+def summary_view(chat):
+    return send(chat, build_summary(chat), reply_markup=kb_with_nav(
+        [[{"text": "🕘 وقت الملخص", "callback_data": "sumtime"}]], "menu"))
+
+
+def reminder_item(chat, rid, message_id=None):
+    row = db("SELECT text,due_at,repeat FROM reminders WHERE id=? AND chat_id=? AND done=0",
+             (rid, chat), one=True)
+    if not row:
+        return send(chat, "التذكير ده مش موجود.", reply_markup=kb_with_nav(
+            [[{"text": "📋 كل التذكيرات", "callback_data": "rl"}]], "remhome"))
+    text, due, rep = row
+    body = "⏰ %s\n🕘 %s\n🔁 %s" % (text, when_phrase(due) if due else "—", repeat_label(rep))
+    kb = {"inline_keyboard": [[{"text": "🗑 امسح", "callback_data": "rdelq:%d" % rid}], nav("remhome")]}
+    if message_id:
+        return edit(chat, message_id, body, reply_markup=kb)
+    return send(chat, body, reply_markup=kb)
+
+
+def watch_item(chat, wid, message_id=None):
+    row = db("SELECT url,kind,target,label FROM watchers WHERE id=? AND chat_id=? AND active=1",
+             (wid, chat), one=True)
+    if not row:
+        return send(chat, "الصفحة دي مش موجودة.", reply_markup=kb_with_nav(
+            [[{"text": "📋 الصفحات", "callback_data": "wl"}]], "watchhome"))
+    url, kind, target, label = row
+    body = "👀 %s\n%s\n%s" % (label or url[:40], watch_describe({"kind": kind, "target": target}), url)
+    kb = {"inline_keyboard": [[{"text": "🗑 امسح", "callback_data": "wdelq:%d" % wid}], nav("watchhome")]}
+    if message_id:
+        return edit(chat, message_id, body[:4000], reply_markup=kb)
+    return send(chat, body[:4000], reply_markup=kb)
+
+
+def user_item(chat, uid, message_id=None):
+    row = db("SELECT chat_id, username, name FROM users WHERE chat_id=? AND active=1", (uid,), one=True)
+    if not row:
+        return send(chat, "الشخص ده مش موجود.", reply_markup=kb_with_nav(
+            [[{"text": "👥 المسموح لهم", "callback_data": "users"}]], "admin"))
+    cid, uname, name = row
+    body = "👤 %s%s\nID: %d" % (name or "بدون اسم", (" @" + uname) if uname else "", int(cid))
+    kb = {"inline_keyboard": [[{"text": "🗑 امسح", "callback_data": "udelq:%d" % int(cid)}], nav("users")]}
+    if message_id:
+        return edit(chat, message_id, body, reply_markup=kb)
+    return send(chat, body, reply_markup=kb)
 
 
 def list_users(chat):
     rows = db("SELECT chat_id, username, name FROM users WHERE active=1 ORDER BY added_at", many=True)
-    kb = [[{"text": ("🗑 %s%s" % (r[2] or r[0], (" @" + r[1]) if r[1] else ""))[:60], "callback_data": "udel:%d" % int(r[0])}]
-          for r in rows]
+    kb = [[{"text": ("%s%s" % (r[2] or r[0], (" @" + r[1]) if r[1] else ""))[:60],
+            "callback_data": "uitem:%d" % int(r[0])}] for r in rows]
     kb.append([{"text": "➕ إضافة شخص", "callback_data": "adduser"}])
-    kb.append([{"text": "⬅️ رجوع", "callback_data": "menu"}])
-    head = "الناس اللي مسموح لهم:" if rows else "مفيش حد مضاف غيرك."
-    return send(chat, head, reply_markup={"inline_keyboard": kb})
+    head = "👥 المسموح لهم (دوس على واحد تشوفه):" if rows else "مفيش حد مضاف غيرك."
+    return send(chat, head, reply_markup=kb_with_nav(kb, "admin"))
 
 
 def do_add_user(chat, text):
@@ -739,29 +1219,30 @@ def show_settings(chat):
     t = get_daily_time(chat)
     h, m = t // 60, t % 60
     h12 = 12 if h % 12 == 0 else h % 12
-    return send(chat, "⚙️ الإعدادات\nالملخص اليومي: %d:%02d %s" % (h12, m, "ص" if h < 12 else "م"), reply_markup=SET_KB)
+    return send(chat, "⚙️ الإعدادات\nالملخص اليومي بيوصلك %d:%02d %s." % (h12, m, "ص" if h < 12 else "م"),
+                reply_markup=kb_with_nav([[{"text": "🕘 وقت الملخص اليومي", "callback_data": "sumtime"}]], "menu"))
 
 
 def list_reminders(chat):
     rows = db("SELECT id,text,due_at,repeat FROM reminders WHERE chat_id=? AND done=0 ORDER BY due_at LIMIT 30",
               (chat,), many=True)
     if not rows:
-        return empty_view(chat, "مفيش تذكيرات لسه.", "➕ تذكير جديد", "rem")
-    kb = [[{"text": ("🗑 %s — %s%s" % (when_phrase(d), t, " (يومي)" if rp else ""))[:60],
-            "callback_data": "rdel:%d" % i}] for i, t, d, rp in rows]
-    kb.append([{"text": "⬅️ رجوع", "callback_data": "menu"}])
-    return send(chat, "تذكيراتك (دوس على واحد يمسحه):", reply_markup={"inline_keyboard": kb})
+        return empty_view(chat, "مفيش تذكيرات لسه.", "➕ تذكير جديد", "rem", "remhome")
+    kb = [[{"text": ("%s — %s" % (when_phrase(d) if d else "—", t))[:60], "callback_data": "ritem:%d" % i}]
+          for i, t, d, rp in rows]
+    kb.append([{"text": "➕ تذكير جديد", "callback_data": "rem"}])
+    return send(chat, "📋 تذيراتي (دوس على واحد تشوفه):", reply_markup=kb_with_nav(kb, "remhome"))
 
 
 def list_watches(chat):
     rows = db("SELECT id,url,kind,target,label,last_value FROM watchers WHERE chat_id=? AND active=1 ORDER BY id",
               (chat,), many=True)
     if not rows:
-        return empty_view(chat, "مفيش صفحات بتتابعها لسه.", "👀 متابعة صفحة", "watch")
-    kb = [[{"text": ("🗑 %s — %s" % (r[4] or r[1][:25], watch_describe({"kind": r[2], "target": r[3]})))[:60],
-            "callback_data": "wdel:%d" % r[0]}] for r in rows]
-    kb.append([{"text": "⬅️ رجوع", "callback_data": "menu"}])
-    return send(chat, "الصفحات (%d/%d):" % (len(rows), MAX_WATCHES), reply_markup={"inline_keyboard": kb})
+        return empty_view(chat, "مفيش صفحات بتتابعها لسه.", "➕ متابعة صفحة", "watch", "watchhome")
+    kb = [[{"text": ("%s — %s" % (r[4] or r[1][:25], watch_describe({"kind": r[2], "target": r[3]})))[:60],
+            "callback_data": "witem:%d" % r[0]}] for r in rows]
+    kb.append([{"text": "➕ متابعة صفحة", "callback_data": "watch"}])
+    return send(chat, "📋 الصفحات (%d/%d):" % (len(rows), MAX_WATCHES), reply_markup=kb_with_nav(kb, "watchhome"))
 
 
 def parse_watch(text):
@@ -811,19 +1292,53 @@ def add_watch(chat, text):
                 % (watch_describe(p), label, n + 1, MAX_WATCHES))
 
 
+ASK_TIME_KB = {"inline_keyboard": [
+    [{"text": "بعد ١٠ دقايق", "callback_data": "pt:10m"}, {"text": "بعد ساعة", "callback_data": "pt:1h"}],
+    [{"text": "بكرة الصبح", "callback_data": "pt:tm9"}, {"text": "اكتب الوقت", "callback_data": "pt:type"}],
+]}
+
+
+def ask_time(chat):
+    """Never a dead end: keep his sentence and ask for the time with buttons."""
+    return send(chat, "يعني امتى؟", reply_markup=ASK_TIME_KB)
+
+
+def save_reminder(chat, text, due, repeat=None):
+    db("INSERT INTO reminders(chat_id,text,due_at,repeat,anchor) VALUES(?,?,?,?,?)",
+       (chat, text, due, repeat, due))
+    tail = ("\n🔁 %s" % repeat_label(repeat)) if repeat else ""
+    return send(chat, "تمام، هفكرك %s على «%s».%s" % (when_abs(due), text, tail))
+
+
 def add_reminder(chat, text):
     r = parse_reminder(text)
-    if "error" in r:
-        return send(chat, r["error"])
-    db("INSERT INTO reminders(chat_id,text,due_at,repeat) VALUES(?,?,?,?)", (chat, r["text"], r["due"], r["repeat"]))
-    return send(chat, "تمام، هفكرك %s%s\n📝 %s" % (when_phrase(r["due"]), " (كل يوم)" if r["repeat"] else "", r["text"]))
+    if r.get("error"):
+        kv_set("ptext:%s" % chat, r.get("text") or "تذكير")
+        return ask_time(chat)
+    return save_reminder(chat, r["text"], r["due"], r["repeat"])
 
 
 SUMTIMES = [("٨ ص", 480), ("١٢ م", 720), ("٣ م", 900), ("٦ م", 1080), ("٩ م", 1260), ("١١ م", 1380)]
 
 
+def _back(chat, target):
+    """One level up. Every screen's back button lands on its parent screen."""
+    if target == "remhome":
+        return reminders_home(chat)
+    if target == "watchhome":
+        return watches_home(chat)
+    if target == "set":
+        return show_settings(chat)
+    if target == "admin":
+        return admin_panel(chat)
+    if target == "users":
+        return list_users(chat)
+    return show_menu(chat)
+
+
 def handle_cb(cq):
     chat = cq["message"]["chat"]["id"]
+    mid = cq["message"]["message_id"]
     data = cq.get("data", "")
     api("answerCallbackQuery", {"callback_query_id": cq["id"]}, timeout=15)
     uid = cq["from"]["id"]
@@ -832,20 +1347,15 @@ def handle_cb(cq):
     if is_owner(uid):
         kv_set("owner_chat", chat)
     data0 = data.split(":", 1)[0]
-    if data0 in ("admin", "ft", "users", "adduser", "udel", "tr"):
+    arg = data.split(":", 1)[1] if ":" in data else ""
+
+    if data0 in ("admin", "ft", "users", "adduser", "uitem", "udelq", "udel", "tr"):
         if not is_owner(uid):
             return send(chat, ADMIN_ONLY)
         if data0 == "admin":
             return admin_panel(chat)
         if data0 == "tr":
             return send(chat, TRANSFER_TEXT, reply_markup=TRANSFER_KB)
-        if data0 == "ft":
-            fid = data.split(":", 1)[1]
-            if fid not in [f[0] for f in FEATURES]:
-                return send(chat, "مفيش خاصية بالاسم ده.")
-            feature_set(fid, not feature_on(fid))
-            log("admin: feature %s -> %s" % (fid, "on" if feature_on(fid) else "off"))
-            return admin_panel(chat, message_id=cq["message"]["message_id"])
         if data0 == "users":
             return list_users(chat)
         if data0 == "adduser":
@@ -853,51 +1363,140 @@ def handle_cb(cq):
                 return
             db("INSERT OR REPLACE INTO state(chat_id,state) VALUES(?,?)", (chat, "adduser"))
             return send(chat, "ابعت رقم الشخص (ID) أو يوزرنيمه بـ@:\nمثال: @username أو 123456789")
+        if data0 == "uitem":
+            return user_item(chat, int(arg))
+        if data0 == "udelq":
+            return edit(chat, mid, "متأكد؟", reply_markup={"inline_keyboard": [[
+                {"text": "امسح", "callback_data": "udel:%s" % arg},
+                {"text": "إلغاء", "callback_data": "uitem:%s" % arg}]]})
         if data0 == "udel":
             if not feature_gate(chat, "adduser"):
                 return
-            remove_user(int(data.split(":", 1)[1]))
+            remove_user(int(arg))
             return list_users(chat)
-    CB_FEATURE = {"rem": "reminders", "rl": "reminders", "rdel": "reminders",
-                  "watch": "watch", "wl": "watch", "wdel": "watch",
+        if data0 == "ft":
+            if arg not in [f[0] for f in FEATURES]:
+                return send(chat, "مفيش خاصية بالاسم ده.")
+            feature_set(arg, not feature_on(arg))
+            log("admin: feature %s -> %s" % (arg, "on" if feature_on(arg) else "off"))
+            return admin_panel(chat, message_id=mid)
+
+    if data0 == "pt":
+        txt = kv_get("ptext:%s" % chat, "") or "تذكير"
+        now2 = time.time()
+        if arg == "type":
+            db("INSERT OR REPLACE INTO state(chat_id,state) VALUES(?,?)", (chat, "remtime"))
+            return send(chat, "اكتب الوقت بس، زي: «٥ العصر» أو «بكرة ٨ الصبح»",
+                        reply_markup=kb_with_nav([], "remhome"))
+        if arg == "10m":
+            due = now2 + 600
+        elif arg == "1h":
+            due = now2 + 3600
+        else:
+            y, mo, d, _, _ = cairo_parts(now2)
+            due = cairo_to_utc(y, mo, d + 1, 9, 0)
+        kv_set("ptext:%s" % chat, "")
+        db("INSERT INTO reminders(chat_id,text,due_at,repeat,anchor) VALUES(?,?,?,?,?)",
+           (chat, txt, due, None, due))
+        return edit(chat, mid, "تمام، هفكرك %s على «%s»." % (when_abs(due), txt))
+
+    # reminder buttons always answer, even if the feature was switched off in between
+    if data0 in ("rdone", "rsnz", "rsnz1", "rsnzd"):
+        rid = int(arg)
+        row = db("SELECT text,due_at,repeat,anchor,pending FROM reminders WHERE id=? AND chat_id=?",
+                 (rid, chat), one=True)
+        if not row:
+            return edit(chat, mid, "التذكير ده مش موجود.")
+        text, due, rep, anchor, pending = row
+        if data0 == "rsnz":
+            return edit(chat, mid, "⏰ فكرني تاني إمتى؟", reply_markup={"inline_keyboard": [[
+                {"text": "بعد ساعة", "callback_data": "rsnz1:%d" % rid},
+                {"text": "بكرة", "callback_data": "rsnzd:%d" % rid}]]})
+        if data0 == "rdone":
+            db("UPDATE reminders SET pending=0 WHERE id=?", (rid,))
+            if rep:
+                nxt = rule_next(anchor or due, rep, time.time())
+                db("UPDATE reminders SET due_at=?, done=0 WHERE id=?", (nxt or 0, rid))
+                line = ("✅ تمام. الجاي: %s." % when_abs(nxt)) if nxt else "✅ تمام."
+                return edit(chat, mid, line, reply_markup=kb_with_nav([], "remhome"))
+            return edit(chat, mid, "✅ تمام، شيلته.", reply_markup=kb_with_nav([], "remhome"))
+        now2 = time.time()
+        if data0 == "rsnz1":
+            nxt = now2 + 3600
+            msg = "⏰ تمام، هفكرك تاني بعد ساعة."
+        else:
+            nxt = _add_days_cairo(pending or due or now2, 1)
+            while nxt <= now2:
+                nxt = _add_days_cairo(nxt, 1)
+            msg = "⏰ تمام، هفكرك بكرة %s." % clock(nxt)
+        db("UPDATE reminders SET due_at=?, pending=0, done=0 WHERE id=?", (nxt, rid))
+        return edit(chat, mid, msg, reply_markup=kb_with_nav([], "remhome"))
+
+    CB_FEATURE = {"rem": "reminders", "remhome": "reminders", "rl": "reminders",
+                  "ritem": "reminders", "rdelq": "reminders", "rdel": "reminders",
+                  "watch": "watch", "watchhome": "watch", "wl": "watch",
+                  "witem": "watch", "wdelq": "watch", "wdel": "watch",
                   "sum": "summary", "sumtime": "summary"}
     fid = CB_FEATURE.get(data0)
     if fid and not feature_gate(chat, fid):
         return
     db("DELETE FROM state WHERE chat_id=?", (chat,))
+
     if data == "menu":
         return show_menu(chat)
     if data == "help":
         return show_features(chat)
-    if data == "dl":
-        return list_reminders(chat)
-    if data == "rem":
+    if data0 == "back":
+        return _back(chat, arg)
+    if data0 == "remhome":
+        return reminders_home(chat)
+    if data0 == "watchhome":
+        return watches_home(chat)
+    if data0 == "rem":
         db("INSERT OR REPLACE INTO state(chat_id,state) VALUES(?,?)", (chat, "rem"))
-        return send(chat, "اكتب التذكير زي ما بتتكلم:\n«فكرني بكرة ٥ العصر أروح الجيم»")
-    if data == "watch":
+        return send(chat, "اكتب التذكير زي ما بتتكلم:\n"
+                          "«فكرني كمان ٥ دقايق اقفل الباب»\n"
+                          "«بكرة ٥ العصر أروح الجيم»\n"
+                          "«كل يوم ٨ الصبح رياضة»\n"
+                          "«كل يوم الاتنين ٧ م اجتماع»\n"
+                          "«أول كل شهر ١٠ ص الفاتورة»", reply_markup=kb_with_nav([], "remhome"))
+    if data0 == "rl":
+        return list_reminders(chat)
+    if data0 == "ritem":
+        return reminder_item(chat, int(arg))
+    if data0 == "rdelq":
+        return edit(chat, mid, "متأكد؟", reply_markup={"inline_keyboard": [[
+            {"text": "امسح", "callback_data": "rdel:%s" % arg},
+            {"text": "إلغاء", "callback_data": "ritem:%s" % arg}]]})
+    if data0 == "rdel":
+        db("DELETE FROM reminders WHERE id=? AND chat_id=?", (int(arg), chat))
+        return list_reminders(chat)
+    if data0 == "watch":
         db("INSERT OR REPLACE INTO state(chat_id,state) VALUES(?,?)", (chat, "watch"))
-        return send(chat, "ابعت اللينك، وتحته إيه اللي أتابعه:\n«سعر» أو «كلمة: ...» أو «توفر»")
-    if data == "sum":
-        return send(chat, build_summary(chat))
-    if data == "set":
-        return show_settings(chat)
-    if data == "sumtime":
-        rows = [[{"text": t, "callback_data": "stim:%d" % m} for t, m in SUMTIMES[i:i + 3]] for i in (0, 3)]
-        rows.append([{"text": "⬅️ رجوع", "callback_data": "set"}])
-        return send(chat, "الملخص اليومي يوصلك الساعة كام؟", reply_markup={"inline_keyboard": rows})
-    if data.startswith("stim:"):
-        set_daily_time(chat, data.split(":")[1])
-        return show_settings(chat)
-    if data == "wl":
+        return send(chat, "ابعت اللينك، وتحته إيه اللي أتابعه:\n«سعر» أو «كلمة: ...» أو «توفر»",
+                    reply_markup=kb_with_nav([], "watchhome"))
+    if data0 == "wl":
         return list_watches(chat)
-    if data == "rl":
-        return list_reminders(chat)
-    if data.startswith("wdel:"):
-        db("UPDATE watchers SET active=0 WHERE id=? AND chat_id=?", (int(data[5:]), chat))
+    if data0 == "witem":
+        return watch_item(chat, int(arg))
+    if data0 == "wdelq":
+        return edit(chat, mid, "متأكد؟", reply_markup={"inline_keyboard": [[
+            {"text": "امسح", "callback_data": "wdel:%s" % arg},
+            {"text": "إلغاء", "callback_data": "witem:%s" % arg}]]})
+    if data0 == "wdel":
+        db("UPDATE watchers SET active=0 WHERE id=? AND chat_id=?", (int(arg), chat))
         return list_watches(chat)
-    if data.startswith("rdel:"):
-        db("UPDATE reminders SET done=1 WHERE id=? AND chat_id=?", (int(data[5:]), chat))
-        return list_reminders(chat)
+    if data0 == "sum":
+        return summary_view(chat)
+    if data0 == "set":
+        return show_settings(chat)
+    if data0 == "sumtime":
+        rows = [[{"text": t, "callback_data": "stim:%d" % mm} for t, mm in SUMTIMES[i:i + 3]] for i in (0, 3)]
+        return send(chat, "الملخص يوصلك الساعة كام؟", reply_markup=kb_with_nav(rows, "set"))
+    if data0 == "stim":
+        set_daily_time(chat, arg)
+        return show_settings(chat)
+    return show_menu(chat)
 
 
 def handle(u):
@@ -949,23 +1548,41 @@ def handle(u):
     if text.startswith("/watches") or "الصفحات" in text:
         return list_watches(chat) if feature_gate(chat, "watch") else None
     if text.startswith("/summary") or "الملخص" in text:
-        return send(chat, build_summary(chat)) if feature_gate(chat, "summary") else None
+        return summary_view(chat) if feature_gate(chat, "summary") else None
     if text.startswith("/settings") or "الاعدادات" in low:
         return show_settings(chat)
     urls = URL_RE.findall(text)
     if urls:
         db("DELETE FROM state WHERE chat_id=?", (chat,))
         return add_watch(chat, text) if feature_gate(chat, "watch") else None
-    if state == "rem" or re.search(r"(فكرني|ذكرني|remind)", low) or (re.search(r"\d", low) and state == "rem"):
+    if state == "remtime":
+        db("DELETE FROM state WHERE chat_id=?", (chat,))
+        txt = kv_get("ptext:%s" % chat, "") or "تذكير"
+        r = parse_reminder("فكرني " + text)
+        if r.get("error"):
+            kv_set("ptext:%s" % chat, txt)
+            return ask_time(chat)
+        kv_set("ptext:%s" % chat, "")
+        return save_reminder(chat, txt, r["due"], r["repeat"]) if feature_gate(chat, "reminders") else None
+    if state == "rem" or detect_intent(text) == "remind" or re.search(r"(فكرني|ذكرني|نبهني|remind)", low):
         db("DELETE FROM state WHERE chat_id=?", (chat,))
         return add_reminder(chat, text) if feature_gate(chat, "reminders") else None
     if state == "watch":
         db("DELETE FROM state WHERE chat_id=?", (chat,))
         return add_watch(chat, text) if feature_gate(chat, "watch") else None
-    return send(chat, HELP_TEXT, reply_markup=MENU_BACK)
-
-
-MENU_BACK = {"inline_keyboard": [[{"text": "⬅️ القائمة", "callback_data": "menu"}]]}
+    _intent = detect_intent(text)
+    if _intent not in ("watch", "manage"):
+        _r = parse_reminder(text)
+        if not _r.get("error"):
+            db("DELETE FROM state WHERE chat_id=?", (chat,))
+            return add_reminder(chat, text) if feature_gate(chat, "reminders") else None
+    if _intent == "watch":
+        db("INSERT OR REPLACE INTO state(chat_id,state) VALUES(?,?)", (chat, "watch"))
+        return send(chat, "ابعت اللينك، وتحته إيه اللي أتابعه:\n«سعر» أو «كلمة: ...» أو «توفر»",
+                    reply_markup=kb_with_nav([], "watchhome"))
+    if _intent == "manage":
+        return list_reminders(chat) if wants_delete(text) else reminders_home(chat)
+    return send(chat, HELP_TEXT, reply_markup=kb_with_nav([], "menu"))
 
 
 # ---------------- bot profile (name / description / commands) ----------------
@@ -977,12 +1594,15 @@ BOT_DESC = ("بوت خاص بحوده: بيفكرك بميعادك، بيتاب�
             "البوت مقفول عليك انت بس.")
 BOT_COMMANDS = [
     {"command": "start", "description": "القائمة الرئيسية"},
-    {"command": "reminders", "description": "تذكيراتك — اعرضها أو امسح واحدة"},
-    {"command": "watches", "description": "الصفحات والأسعار اللي بتتابعها"},
+    {"command": "help", "description": "نفس القائمة الرئيسية"},
+    {"command": "reminders", "description": "التذكيرات — عرض ومسح"},
+    {"command": "watches", "description": "الصفحات اللي بتتابعها"},
     {"command": "summary", "description": "الملخص اليومي دلوقتي"},
-    {"command": "settings", "description": "ظبط وقت الملخص اليومي"},
-    {"command": "features", "description": "الخصائص وشرح كل واحدة"},
-    {"command": "help", "description": "طريقة الاستخدام"},
+    {"command": "settings", "description": "وقت الملخص اليومي"},
+    {"command": "features", "description": "الخصائص وشرحها"},
+    {"command": "admin", "description": "لوحة التحكم (للمالك)"},
+    {"command": "users", "description": "المسموح لهم (للمالك)"},
+    {"command": "adduser", "description": "إضافة شخص (للمالك)"},
 ]
 
 
