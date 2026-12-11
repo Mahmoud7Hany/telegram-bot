@@ -4,6 +4,10 @@ Features: Arabic reminders, page watches (price / keyword / availability), daily
 Stdlib only. All state lives in SQLite on DATA_DIR (a Railway volume at /data), so a
 restart keeps reminders, watches, settings and the getUpdates offset."""
 import datetime as dt, html, json, os, re, socket, sqlite3, sys, threading, time
+try:  # optional: without ai.py the bot behaves exactly as before
+    import ai as AIMOD
+except Exception:  # pragma: no cover
+    AIMOD = None
 import urllib.request, urllib.error
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -775,7 +779,8 @@ TOGGLE_OF_CB = {
     "wdelq": "watch", "wdel": "watch",
     "sum": "summary", "sumtime": "summary", "stim": "summary",
     "exp": "expenses", "expdel": "expenses", "expdelok": "expenses", "explist": "expenses",
-    "tpl": "templates", "tpls": "templates",
+    "tpl": "templates", "tpls": "templates", "tplnew": "templates",
+    "tplnrep": "templates", "tplsave": "templates", "tplcancel": "templates",
     "rphoto": "photo", "rphdel": "photo",
     "adduser": "adduser", "users": "adduser", "uitem": "adduser",
     "udelq": "adduser", "udel": "adduser",
@@ -1778,6 +1783,17 @@ def add_watch(chat, text):
                 % (watch_describe(p), label, n + 1, MAX_WATCHES))
 
 
+# Ready-made templates: the name example, the repeat, and what to ask next.
+TPL_NAMES = {"drug": "الضغط", "bill": "أكل", "appt": "الدكتور", "rent": "إيجار الشقة",
+             "installment": "قسط العربية", "internet": "الإنترنت", "transport": "مواصلات",
+             "salary": "المرتب"}
+TPL_REP = {"drug": "daily", "transport": "daily", "bill": "monthly:1", "rent": "monthly:1",
+           "installment": "monthly:1", "internet": "monthly:1", "salary": "monthly:1"}
+TPL_WHEN_Q = {"once": "امتى؟ زي «بكرة ٥ العصر»", "daily": "الساعة كام؟ زي «٩ الصبح»",
+              "weekly": "يوم إيه والساعة كام؟ زي «الجمعة ٦ م»",
+              "monthly": "يوم كام في الشهر والساعة كام؟ زي «١٠ الصبح»"}
+
+
 ASK_TIME_KB = {"inline_keyboard": [
     [{"text": "بعد ١٠ دقايق", "callback_data": "pt:10m"}, {"text": "بعد ساعة", "callback_data": "pt:1h"}],
     [{"text": "بكرة الصبح", "callback_data": "pt:tm9"}, {"text": "اكتب الوقت", "callback_data": "pt:type"}],
@@ -1939,10 +1955,44 @@ def handle_cb(cq):
         return send(chat, "📋 قوالب جاهزة — دوس واحد وأنا بسألك الناقص:",
                     reply_markup=kb_with_nav([[{"text": "💊 دوا كل يوم", "callback_data": "tpls:drug"},
                                                {"text": "🧾 فاتورة أول الشهر", "callback_data": "tpls:bill"}],
-                                              [{"text": "📅 موعد", "callback_data": "tpls:appt"}]], "menu"))
+                                              [{"text": "📅 موعد", "callback_data": "tpls:appt"},
+                                               {"text": "🏠 إيجار الشقة", "callback_data": "tpls:rent"}],
+                                              [{"text": "💳 قسط", "callback_data": "tpls:installment"},
+                                               {"text": "🌐 الإنترنت", "callback_data": "tpls:internet"}],
+                                              [{"text": "🚌 مواصلات", "callback_data": "tpls:transport"},
+                                               {"text": "💰 المرتب", "callback_data": "tpls:salary"}],
+                                              [{"text": "➕ قالب جديد", "callback_data": "tplnew"}]], "menu"))
+    if data0 == "tplnew":
+        db("INSERT OR REPLACE INTO state(chat_id,state) VALUES(?,?)", (chat, "tplnew:name"))
+        return edit(chat, mid, "القالب ده لإيه؟ اكتب اسمه بس.\nمثال: «إيجار الشقة» أو «دوا الضغط».",
+                    reply_markup=kb_with_nav([], "menu"))
+    if data0 == "tplnrep":
+        kv_set("ntrep:%s" % chat, arg)
+        db("INSERT OR REPLACE INTO state(chat_id,state) VALUES(?,?)", (chat, "tplnew:when"))
+        return edit(chat, mid, TPL_WHEN_Q.get(arg, "امتى؟"), reply_markup=kb_with_nav([], "menu"))
+    if data0 == "tplsave":
+        nm = kv_get("ntname:%s" % chat, "") or "تذكير"
+        try:
+            due = float(kv_get("ntdue:%s" % chat, "0") or 0)
+        except Exception:
+            due = 0
+        repv = kv_get("ntrep2:%s" % chat, "") or None
+        db("DELETE FROM state WHERE chat_id=?", (chat,))
+        for k in ("ntname", "ntdue", "ntrep", "ntrep2"):
+            kv_set("%s:%s" % (k, chat), "")
+        if not due:
+            return send(chat, "القالب مش مكتمل. نعمله من الأول؟",
+                        reply_markup=kb_with_nav([[{"text": "➕ قالب جديد", "callback_data": "tplnew"}]], "menu"))
+        return save_reminder(chat, nm, due, repv)
+    if data0 == "tplcancel":
+        db("DELETE FROM state WHERE chat_id=?", (chat,))
+        for k in ("ntname", "ntdue", "ntrep", "ntrep2"):
+            kv_set("%s:%s" % (k, chat), "")
+        return edit(chat, mid, "تمام، لغيت. مفيش حاجة اتسجلت.",
+                    reply_markup=kb_with_nav([[{"text": "📋 القوالب", "callback_data": "tpl"}]], "menu"))
     if data0 == "tpls":
         db("INSERT OR REPLACE INTO state(chat_id,state) VALUES(?,?)", (chat, "tplname:" + arg))
-        return edit(chat, mid, "اسمه إيه؟ (مثال: %s)" % {"drug": "الضغط", "bill": "أكل", "appt": "الدكتور"}.get(arg, "حاجة"),
+        return edit(chat, mid, "اسمه إيه؟ (مثال: %s)" % TPL_NAMES.get(arg, "حاجة"),
                     reply_markup=kb_with_nav([], "menu"))
     if data0 == "wset":
         db("INSERT OR REPLACE INTO state(chat_id,state) VALUES(?,?)", (chat, "wset"))
@@ -2034,6 +2084,8 @@ def handle_cb(cq):
         return show_menu(chat)
     if data == "help":
         return show_features(chat)
+    if data0 in ("back", "menu") and (db("SELECT state FROM state WHERE chat_id=?", (chat,), one=True) or [""])[0].startswith("tplnew"):
+        db("DELETE FROM state WHERE chat_id=?", (chat,))
     if data0 == "back":
         return _back(chat, arg)
     if data0 == "remhome":
@@ -2136,6 +2188,7 @@ def handle(u):
         return show_features(chat)
     if text.startswith("/start") or text.startswith("/help") or low in ("مساعده", "help"):
         db("DELETE FROM state WHERE chat_id=?", (chat,))
+        ai_hist_set(chat, [])
         return show_menu(chat)
     if text.startswith("/reminders") or "تذكيراتي" in text:
         return list_reminders(chat) if feature_gate(chat, "reminders") else None
@@ -2162,12 +2215,45 @@ def handle(u):
         send(chat, "📎 اترفقت بالتذكير.", reply_markup=kb_with_nav([], "remhome"))
         return reminder_item(chat, rid)
 
+    if state == "tplnew:name":
+        nm = clean_body(text).strip()
+        if len(nm) < 2:
+            return send(chat, "اكتب اسم قصير للقالب. مثال: «إيجار الشقة».",
+                        reply_markup=kb_with_nav([], "menu"))
+        kv_set("ntname:%s" % chat, nm[:60])
+        db("INSERT OR REPLACE INTO state(chat_id,state) VALUES(?,?)", (chat, "tplnew:rep"))
+        return send(chat, "«%s» — بيتكرر إمتى؟" % nm[:60], reply_markup=kb_with_nav([
+            [{"text": "مرة واحدة", "callback_data": "tplnrep:once"},
+             {"text": "كل يوم", "callback_data": "tplnrep:daily"}],
+            [{"text": "كل أسبوع", "callback_data": "tplnrep:weekly"},
+             {"text": "كل شهر", "callback_data": "tplnrep:monthly"}]], "menu"))
+
+    if state == "tplnew:when":
+        rep = kv_get("ntrep:%s" % chat, "once") or "once"
+        pre = {"once": "فكرني ", "daily": "فكرني كل يوم ",
+               "weekly": "فكرني كل أسبوع ", "monthly": "فكرني كل شهر "}.get(rep, "فكرني ")
+        r = parse_reminder(pre + text)
+        if r.get("error"):
+            return send(chat, "مفهمتش الوقت. جرّب زي: «بكرة ٥ العصر» أو «الجمعة ٦ م».",
+                        reply_markup=kb_with_nav([], "menu"))
+        nm = kv_get("ntname:%s" % chat, "") or "تذكير"
+        repv = r.get("repeat") or (rep if rep != "once" else None)
+        kv_set("ntdue:%s" % chat, str(r["due"]))
+        kv_set("ntrep2:%s" % chat, repv or "")
+        db("INSERT OR REPLACE INTO state(chat_id,state) VALUES(?,?)", (chat, "tplnew:ok"))
+        return send(chat, "راجعه قبل ما أحفظه:\n\n«%s»\n🕘 %s\n🔁 %s\n\nأحفظه؟"
+                    % (nm, when_abs(r["due"]), repeat_label(repv)),
+                    reply_markup={"inline_keyboard": [[{"text": "✅ احفظ", "callback_data": "tplsave"}],
+                                                      [{"text": "❌ إلغاء", "callback_data": "tplcancel"}],
+                                                      nav("menu")]})
+
     if state.startswith("tplname:"):
         kind = state.split(":", 1)[1]
         db("DELETE FROM state WHERE chat_id=?", (chat,))
         kv_set("tpltext:%s" % chat, clean_body(text))
         db("INSERT OR REPLACE INTO state(chat_id,state) VALUES(?,?)", (chat, "tpltime:" + kind))
-        q = "الساعة كام؟" if kind == "drug" else ("يوم كام في الشهر والساعة كام؟" if kind == "bill" else "ميعاده إمتى؟")
+        q = ("ميعاده إمتى؟" if kind == "appt" else
+             ("الساعة كام؟" if TPL_REP.get(kind) == "daily" else "يوم كام في الشهر والساعة كام؟"))
         return send(chat, q + " زي: «٩ الصبح» أو «بكرة ٥ العصر»", reply_markup=kb_with_nav([], "menu"))
 
     if state.startswith("tpltime:"):
@@ -2177,7 +2263,7 @@ def handle(u):
             return send(chat, "مفهمتش الوقت. زي: «٩ الصبح» أو «بكرة ٥ العصر»", reply_markup=kb_with_nav([], "menu"))
         db("DELETE FROM state WHERE chat_id=?", (chat,))
         name = kv_get("tpltext:%s" % chat) or "تذكير"
-        rep_ = {"drug": "daily", "bill": "monthly:1"}.get(kind)
+        rep_ = TPL_REP.get(kind)
         kv_set("tpltext:%s" % chat, "")
         return save_reminder(chat, name, r["due"], rep_ or r.get("repeat"))
 
@@ -2268,7 +2354,9 @@ def handle(u):
         db("DELETE FROM state WHERE chat_id=?", (chat,))
         return add_watch(chat, text) if feature_gate(chat, "watch") else None
     _intent = detect_intent(text)
-    if _intent not in ("watch", "manage"):
+    # With the assistant on, a bare "بكرة ٥ العصر أروح الجيم" is its business: it reads
+    # the sentence and makes the reminder itself. Without a key the old parser does it.
+    if not ai_enabled() and _intent not in ("watch", "manage"):
         _r = parse_reminder(text)
         if not _r.get("error"):
             db("DELETE FROM state WHERE chat_id=?", (chat,))
@@ -2278,8 +2366,220 @@ def handle(u):
         return send(chat, "ابعت اللينك، وتحته إيه اللي أتابعه:\n«سعر» أو «كلمة: ...» أو «توفر»",
                     reply_markup=kb_with_nav([], "watchhome"))
     if _intent == "manage":
+        if wants_delete(text) and ai_enabled() and ai_turn(chat, text):
+            return
         return list_reminders(chat) if wants_delete(text) else reminders_home(chat)
+    if ai_enabled():
+        if ai_turn(chat, text):
+            return
+    else:
+        return send(chat, AI_MISSING, reply_markup=kb_with_nav([], "menu"))
     return send(chat, HELP_TEXT, reply_markup=kb_with_nav([], "menu"))
+
+
+# ---------------- AI assistant (the default reply path) ----------------
+# The model call itself lives in ai.py. This file only builds the context, reads
+# the model's small JSON answer, and does the action through the bot's own
+# functions, so caps, feature toggles and the Arabic texts stay exactly the same.
+AI_MISSING = ("🧠 المساعد الذكي مش متشغّل لسه (مفتاح الـAI مش متحط).\n"
+              "كل الأزرار شغالة زي ما هي 👇")
+AI_DOWN = "المساعد مش راد دلوقتي. جرّب تاني بعد شوية، أو استخدم الأزرار 👇"
+AI_CAP_DAY = 200
+AI_HIST_MAX = 8
+AI_SYSTEM = """انت «مساعد حوده» — مساعد شخصي جوه تليجرام.
+اتكلم مصري عامي، قصير وودود، سطرين بالكتير، من غير مقدمات ولا كلام زيادة.
+لو محتاج تفصيل، ادّي الخلاصة الأول وبعدها التفاصيل في سطرين.
+
+ردّك لازم يكون JSON بالشكل ده بالظبط، ومفيش أي كلام حواليه:
+{"say": "الرد اللي هيوصل لحوده", "action": null}
+أو لو لازم تعمل حاجة في بياناته:
+{"say": "سطر قصير", "action": {"name": "اسم_الأكشن", "args": {...}}}
+
+الأكشنات المتاحة:
+- reminder_create: {"text": "نص التذكير بكلامه", "when": "الوقت بكلامه زي ما قاله"}
+- reminder_delete: {"id": رقم التذكير من القايمة اللي تحت}
+- reminder_list: {}
+- expense_add: {"amount": رقم, "cat": "أكل أو مواصلات أو فاتورة أو دوا أو بيت أو غير كده", "note": "كلمة عنه"}
+- expense_summary: {}
+- expenses_list: {}
+
+قواعد:
+- «فكرني / ذكرني / نبهني» = reminder_create. وكمان لو الجملة فيها وقت وحاجة يعملها حتى من
+  غير كلمة «فكرني» (زي «بكرة ٥ العصر أروح الجيم») اعتبرها تذكير. انقل الوقت زي ما قاله بالعامية بالظبط في when
+  («بكرة الصبح»، «الجمعة ٦ م»، «كل يوم ٨ الصبح»، «بعد ساعة»). لو مفيش وقت خالص، سيب when فاضية.
+- في args اكتب الأرقام أرقام عادية (120 مش ١٢٠).
+- لو بيسأل عن تذكيراته أو مصاريفه، استخدم القايمة اللي تحت. متخترعش حاجة مش موجودة.
+- لو سؤال عام أو دردشة، رد من معرفتك و action خليه null.
+- متقولش إنك عملت حاجة إلا لو عملتها فعلاً بأكشن."""
+
+
+def ai_enabled():
+    return bool(AIMOD and AIMOD.available())
+
+
+def ai_hist(chat):
+    try:
+        v = json.loads(kv_get("aihist:%s" % chat, "[]") or "[]")
+        return v if isinstance(v, list) else []
+    except Exception:
+        return []
+
+
+def ai_hist_set(chat, turns):
+    try:
+        kv_set("aihist:%s" % chat, json.dumps(turns[-AI_HIST_MAX:], ensure_ascii=False))
+    except Exception:
+        pass
+
+
+def ai_left(chat):
+    day = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+    if kv_get("aiday:%s" % chat) != day:
+        kv_set("aiday:%s" % chat, day)
+        kv_set("ain:%s" % chat, "0")
+    return AI_CAP_DAY - int(kv_get("ain:%s" % chat, "0") or 0)
+
+
+def ai_snapshot(chat):
+    """Everything the model may talk about, in a few lines, always current."""
+    now = time.time()
+    rows_ = db("SELECT id,text,due_at,repeat FROM reminders WHERE chat_id=? AND done=0 "
+               "ORDER BY due_at LIMIT 12", (chat,), many=True)
+    if rows_:
+        rem = "\n".join("- #%d «%s» — %s%s" % (
+            rid, txt, when_abs(due), (" (متكرر: %s)" % repeat_label(rep)) if rep else "")
+            for rid, txt, due, rep in rows_)
+    else:
+        rem = "- مفيش تذكيرات"
+    a, b = month_bounds(now)
+    tot, n = db("SELECT COALESCE(SUM(amount),0), COUNT(*) FROM expenses "
+                "WHERE chat_id=? AND ts>=? AND ts<?", (chat, a, b), one=True)
+    cats = db("SELECT cat,SUM(amount) FROM expenses WHERE chat_id=? AND ts>=? AND ts<? "
+              "GROUP BY cat ORDER BY 2 DESC LIMIT 6", (chat, a, b), many=True)
+    parts = "، ".join("%s %s" % (c, ar_digits("%g" % s)) for c, s in cats) if cats else "مفيش تقسيم"
+    w = db("SELECT COUNT(*) FROM watchers WHERE chat_id=? AND active=1", (chat,), one=True)[0]
+    return ("دلوقتي: %s الساعة %s (توقيت القاهرة)\n"
+            "تذكيرات جاية:\n%s\n"
+            "مصاريف الشهر: %s جنيه في %d مصروف (%s)\n"
+            "صفحات بيتابعها: %d" % (full_date(now), clock(now), rem,
+                                    ar_digits("%g" % (tot or 0)), n, parts, w))
+
+
+def ai_parse(raw):
+    """The model answers JSON; if it slips and writes plain text, that text is the reply."""
+    s = (raw or "").strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```[a-zA-Z]*\s*", "", s)
+        s = re.sub(r"```\s*$", "", s).strip()
+    i, j = s.find("{"), s.rfind("}")
+    if i >= 0 and j > i:
+        try:
+            d = json.loads(s[i:j + 1])
+            if isinstance(d, dict):
+                return d
+        except Exception:
+            pass
+    return {"say": (raw or "").strip(), "action": None}
+
+
+def ai_do(chat, act):
+    """Runs one action through the bot's own functions. True when it was handled."""
+    if not isinstance(act, dict):
+        return False
+    name = str(act.get("name") or "").strip()
+    a = act.get("args") or {}
+    if not isinstance(a, dict):
+        a = {}
+    if name == "reminder_create":
+        txt = clean_body(str(a.get("text") or "")).strip()
+        when = str(a.get("when") or "").strip()
+        if not txt:
+            return False
+        if not feature_on("reminders"):
+            send(chat, FEATURE_OFF)
+            return True
+        r = parse_reminder("فكرني " + when) if when else {"error": True}
+        if r.get("error"):
+            kv_set("ptext:%s" % chat, txt)
+            db("INSERT OR REPLACE INTO state(chat_id,state) VALUES(?,?)", (chat, "remtime"))
+            ask_time(chat)
+            return True
+        save_reminder(chat, txt, r["due"], r["repeat"])
+        return True
+    if name == "reminder_delete":
+        try:
+            rid = int(a.get("id"))
+        except Exception:
+            return False
+        row = db("SELECT text FROM reminders WHERE id=? AND chat_id=?", (rid, chat), one=True)
+        if not row:
+            return False
+        if not feature_on("reminders"):
+            send(chat, FEATURE_OFF)
+            return True
+        db("DELETE FROM reminders WHERE id=? AND chat_id=?", (rid, chat))
+        send(chat, "✅ مسحت «%s»." % row[0], reply_markup=kb_with_nav([], "remhome"))
+        return True
+    if name == "reminder_list":
+        if not feature_on("reminders"):
+            send(chat, FEATURE_OFF)
+            return True
+        list_reminders(chat)
+        return True
+    if name in ("expense_add", "expense_summary", "expenses_list") and not feature_on("expenses"):
+        send(chat, FEATURE_OFF)
+        return True
+    if name == "expense_add":
+        try:
+            amount = float(str(a.get("amount") or "").replace(",", ""))
+        except Exception:
+            return False
+        if amount <= 0:
+            return False
+        cat = str(a.get("cat") or "").strip() or EXPENSE_OTHER
+        if cat not in [c for c, _ in EXPENSE_CATS]:
+            cat = EXPENSE_OTHER
+        add_expense(chat, {"amount": amount, "cat": cat,
+                           "note": str(a.get("note") or "").strip()[:60]})
+        return True
+    if name == "expense_summary":
+        send(chat, expenses_text(chat),
+             reply_markup=kb_with_nav([[{"text": "🧾 آخر المصاريف", "callback_data": "explist"}]], "menu"))
+        return True
+    if name == "expenses_list":
+        show_expenses(chat)
+        return True
+    return False
+
+
+def ai_turn(chat, text):
+    """One exchange with the assistant. True when it answered, False to fall back."""
+    if not ai_enabled():
+        return False
+    if ai_left(chat) <= 0:
+        send(chat, "🧠 وصلت لحد رسايل المساعد النهاردة (%s). نكمل بكرة، أو من الأزرار 👇"
+             % ar_digits(str(AI_CAP_DAY)), reply_markup=kb_with_nav([], "menu"))
+        return True
+    turns = ai_hist(chat)
+    turns.append({"role": "user", "text": text})
+    try:
+        raw = AIMOD.ask(AI_SYSTEM + "\n\n--- بيانات حوده دلوقتي ---\n" + ai_snapshot(chat),
+                        turns[-AI_HIST_MAX:])
+    except Exception as e:
+        log("ai: failed %r" % e)
+        send(chat, AI_DOWN, reply_markup=kb_with_nav([], "menu"))
+        return True
+    kv_set("ain:%s" % chat, str(int(kv_get("ain:%s" % chat, "0") or 0) + 1))
+    data = ai_parse(raw)
+    say = str(data.get("say") or "").strip()
+    turns.append({"role": "model", "text": say or "تمام"})
+    ai_hist_set(chat, turns)
+    if ai_do(chat, data.get("action")):
+        return True
+    if say:
+        send(chat, say[:3500], reply_markup=kb_with_nav([], "menu"))
+        return True
+    return False
 
 
 # ---------------- bot profile (name / description / commands) ----------------
@@ -2368,6 +2668,7 @@ def main():
     me = api("getMe", timeout=30)
     if me.get("ok"):
         log("bot started as @%s, data=%s, rss=%dKB" % (me["result"].get("username"), DATA, rss_kb()))
+        log("ai: %s" % (("ready model=%s" % AIMOD.model()) if ai_enabled() else "off (no key)"))
     else:
         log("getMe failed", me)
         if me.get("error_code") == 401:
