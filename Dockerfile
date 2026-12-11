@@ -5,7 +5,7 @@ ENV PYTHONUNBUFFERED=1 \
     DATA_DIR=/data
 
 WORKDIR /app
-COPY bot.py lexicon_eg.json ./
+COPY bot.py lexicon_eg.json ai.py ./
 
 RUN mkdir -p /data
 
